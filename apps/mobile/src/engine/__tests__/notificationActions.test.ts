@@ -156,6 +156,22 @@ describe('pushActionOf', () => {
 });
 
 describe('act', () => {
+  const answering = { type: 'answer' as const, account: ADA, roomId: '!r', video: false };
+  const allowed = { microphone: true, camera: true };
+
+  const call = {
+    call: 1,
+    account: ADA,
+    room_id: '!r',
+    via: 'Rtc' as const,
+    phase: 'Connected' as const,
+    video: false,
+    microphone: true,
+    camera: null,
+    screen: null,
+    participants: [],
+  };
+
   afterEach(() => {
     jest.useRealTimers();
   });
@@ -168,6 +184,58 @@ describe('act', () => {
     await done;
     expect(ended).toEqual([`${ADA}|!r`]);
     expect(commands()).toEqual([]);
+  });
+
+  it("an answer whose ring never came should still join the room's call once its room is known", async () => {
+    jest.useFakeTimers();
+    const { engine, sent, store, ended, surfaces, commands } = setup();
+    signIn(engine);
+    const access = { prepare: () => undefined, known: () => allowed, ask: async () => allowed };
+    const done = act(store, answering, surfaces, access);
+    jest.advanceTimersByTime(WAIT_MS);
+    await jest.runAllTimersAsync();
+    expect(commands()).toEqual(['AnswerCall']);
+    finish(engine, sent, null);
+    await done;
+    expect(ended).toEqual([]);
+  });
+
+  it('an answer whose ring never came should not join once the user took a call by hand', async () => {
+    jest.useFakeTimers();
+    const { engine, store, ended, surfaces, commands } = setup();
+    signIn(engine);
+
+    const access = { prepare: () => undefined, known: () => allowed, ask: async () => allowed };
+    const done = act(store, answering, surfaces, access);
+    engine.emit({ type: 'CallUpdated', data: call });
+    await jest.advanceTimersByTimeAsync(100);
+    engine.emit({
+      type: 'CallEnded',
+      data: { account: ADA, room_id: '!r', call: 1, reason: { type: 'HungUp' } },
+    });
+    jest.advanceTimersByTime(WAIT_MS);
+    await jest.runAllTimersAsync();
+    await done;
+    expect(commands()).toEqual([]);
+    expect(ended).toEqual([`${ADA}|!r`]);
+  });
+
+  it('a decline whose ring never came should still reach the engine once its room is known', async () => {
+    jest.useFakeTimers();
+    const { engine, sent, store, surfaces, commands } = setup();
+    signIn(engine);
+
+    const done = act(
+      store,
+      { type: 'decline', account: ADA, roomId: '!r', callId: null },
+      surfaces,
+    );
+
+    jest.advanceTimersByTime(WAIT_MS);
+    await jest.runAllTimersAsync();
+    expect(commands()).toEqual(['DeclineCall']);
+    finish(engine, sent, null);
+    await done;
   });
 
   it('hanging up before the answer reached its ring should decline it once it comes', async () => {

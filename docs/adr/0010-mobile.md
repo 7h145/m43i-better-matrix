@@ -128,7 +128,9 @@ Date: 2026-11-16
   is the mobile form of the desktop's `Purpose`. Views read through `useStore(selector)`;
   notifications to React are batched per burst of events. Events that repeat what the store
   holds keep its objects (a re-sent room list, unchanged call levels), so memoised views don't
-  redraw. A closed timeline keeps its entries while the engine keeps it warm (eight per
+  redraw. A batch's fetched files and link previews only add to their maps and go in as one
+  copy of each map (`applyFetched`), as a first sync's newest messages do: the maps keep all a
+  run fetched, and a copy per file made each batch cost the square of what came before. A closed timeline keeps its entries while the engine keeps it warm (eight per
   account); after that, a cold timeline, only its newest page, since opening it again starts
   from the engine's newest anyway, and once no timeline of its room is open or warm the room's
   members, threads, files and pins go too (`forgetRoomDetails`): every screen showing them
@@ -163,6 +165,18 @@ Date: 2026-11-16
     (`ListSection`, `ListRow`).
   - _Switches:_ UISwitch on iOS, Material 3's Compose switch on Android (`ui/Toggle`), since
     React Native's Android switch is Material 2's.
+  - _Headers_ share one look (`ui/shell/header`'s `headerOptions`, for the root stack, each
+    tab's and Settings'). On iOS 26 the bar is clear and its title and buttons float on the
+    system's glass over the content, which scrolls under them, for more of the screen: lists
+    inset themselves (`contentInsetAdjustmentBehavior="automatic"`), the timeline, the compact
+    call and the call's stage start below the bar (`useHeaderInset`), and a chat's title sits
+    on a glass capsule (`HeaderCapsule`). A running widget and the location map keep a solid
+    bar (`solidHeader`). Elsewhere the bar is the palette's background.
+  - _Sheets_ are the platform's own (`presentation: 'formSheet'`): UIKit's sheet on iOS with
+    the system's corner radius, Material's bottom sheet on Android with the app's 16. iOS 26
+    sets sheets on glass, which shows only through clear content, so sheet screens paint
+    `palette.sheet`: clear while the app follows the system's appearance on iOS 26 (the glass
+    follows the system's, not the app's), the background otherwise (`glassSheets`).
   - _Notices_ (`ui/Notices`) show over everything, sheets and modals included: iOS presents
     those in windows above the root view, so there the notice sits in react-native-screens'
     `FullWindowOverlay`; on Android they are views under the root's last child, the notice.
@@ -188,8 +202,10 @@ Date: 2026-11-16
   `||spoiler||` (`<span data-mx-spoiler>`, `[Spoiler]` in the body) and `$$latex$$`
   (`data-mx-maths`, its LaTeX the fallback). On send, `state/format.ts` turns the text into the
   body and the Matrix HTML the desktop's rich field sends (as Rune's `to_html` writes it), HTML
-  only when formatted; `editDraft` writes a message's HTML back as markers and pills for an
-  edit. Markers are read a line at a time, except a spoiler: a `||` pair over several lines is
+  only when formatted; a numbered list starts at its first item's number (`<ol start>`), so
+  items set apart by blank lines keep counting, and a list numbered `1.` throughout counts on
+  past blank lines as Markdown reads it; `editDraft` writes a message's HTML back as
+  markers and pills for an edit. Markers are read a line at a time, except a spoiler: a `||` pair over several lines is
   closed and opened again on each line it covers, after the line's prefix, blank lines
   included, never into a code block, and only when a later line closes it; the body gives the
   whole a single `[Spoiler]`. An edited message's spoilers don't come back as markers, which
@@ -398,8 +414,10 @@ Date: 2026-11-16
     the module's `onAction` while JavaScript listens, else queued for `takePendingActions` (an
     Answer that launched the app), never both. An answer or decline waits up to 30 s for its ring
     to reach the store (`whenRinging`: a cold start's first sync); an answer whose ring never
-    comes, or that the engine doesn't take (the microphone refused, the ring gone), takes the
-    call screen down; a hang-up before the engine took the answer declines the ring instead
+    comes still goes when the account knows the room and the user took no call by hand meanwhile
+    (the engine joins a call still under way, `lapsed_answer`); one that can't go, or that the engine doesn't take (the microphone refused,
+    no call), takes the call screen down. A decline whose ring never came likewise still goes
+    when the account knows the room: the engine drops a ring it hears later; a hang-up before the engine took the answer declines the ring instead
     (once it reaches the store), and the call screen keeps its memory of it meanwhile. A
     hang-up after it is `HangUpIn` the ring's room: the engine, not the lagging store, decides
     whether that is still the call under way, so a late End never ends a newer call. A reply
@@ -740,7 +758,19 @@ Date: 2026-11-16
   what the spoiler hides, `state/messages.ts`), formulas as Unicode (`state/math.ts`, a
   line-for-line port of `math.rs` run against its `math.json` vectors, bounded as it is: past
   2000 bytes, 32 nested groups or commands, or 8000 bytes of output, a formula shows as its
-  LaTeX; a `<div>` formula gets its own line) and custom emoji as pictures in the line.
+  LaTeX; a `<div>` formula gets its own line) and custom emoji as pictures in the line. Tables
+  are a grid under their head row, each column as wide as its longest cell up to a limit (then
+  its cells wrap), scrolling sideways past the screen's width, under their caption; one over 1000 cells (padded
+  out) reads as a line per row instead, without the empty cells padding it.
+- **Markdown without HTML:** a plain body, and a room's topic in room info, show their Markdown
+  formatted, as the desktop does with the engine's `markdown::to_html` (`typedBlocks`,
+  `state/markdown.ts`): markdown-it with CommonMark, tables and strikethrough, raw HTML shown as
+  typed, line breaks kept, task boxes as ☐ and ☑, images as links. A bare web address is read
+  whole (markdown-it's inline linkify) so its `_` and `*` stay as typed, as the engine's
+  `addresses_as_typed` keeps them. Text using no Markdown beyond paragraphs and addresses stays
+  plain. So the composer sends words a reader would read as Markdown but the user wrote
+  literally (`\*not italic\*`, `/plain`) with their HTML, escaped (`literalHtml`, spaces kept), as
+  the desktop does; Markdown the composer has no marker for (a table) goes as its body alone.
 - **Message kinds:** emotes read "* Name action" (`prepare` puts the name before the first
   paragraph); places are `LocationCard`s; a message the push rules say mentions the user
   (`Message.highlighted`) has a warm tint and bar (`palette.warning`), as Slack marks mentions.

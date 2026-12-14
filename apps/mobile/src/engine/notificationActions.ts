@@ -204,6 +204,19 @@ export function replyShown(text: string, sent: boolean): string {
   return outgoingText(text.trim())?.body ?? text.trim();
 }
 
+/**
+ * Declines the ring in `roomId` once it reaches the store; if it never does but the account knows
+ * the room, still: the engine may hear it later (its call service lookup outlasting the wait), and
+ * a decline drops it then.
+ */
+async function declineWhenRinging(store: Store, account: AccountId, roomId: string) {
+  const rang = await whenRinging(store, account, roomId, () => undefined).done;
+
+  if (rang || knowsRoom(store.getState(), account, roomId)) {
+    declineCall(store, account, roomId).catch(() => undefined);
+  }
+}
+
 /** What a hang-up before the answer went makes the permissions: nothing allowed, so it declines. */
 const REFUSED = { microphone: false, camera: false };
 
@@ -236,8 +249,20 @@ export async function act(
         ask: (video) => access.ask(video).then((allowed) => (hungUp ? REFUSED : allowed)),
       };
 
+      // A call the user joined (or left) by hand while the answer waited takes its place.
+      let called = store.getState().call.current !== null;
+
+      const stopWatching = store.subscribe(() => {
+        if (store.getState().call.current !== null) called = true;
+      });
+
       const rang = await waiting.done;
-      const tried = rang && !hungUp;
+      stopWatching();
+
+      // A ring that lapsed before the engine heard it (a cold start's lookups outlast it) never
+      // reaches the store, but the room's call may still be under way: the answer joins it then.
+      const lapsed = !called && knowsRoom(store.getState(), action.account, action.roomId);
+      const tried = !hungUp && (rang || lapsed);
 
       const answered =
         tried &&
@@ -260,9 +285,7 @@ export async function act(
         // The call screen's End before the engine took the answer is a decline: its screen is
         // down already, and remembers the ring until the engine ends it.
         if (!rang) {
-          await whenRinging(store, action.account, action.roomId, () => {
-            declineCall(store, action.account, action.roomId).catch(() => undefined);
-          }).done;
+          await declineWhenRinging(store, action.account, action.roomId);
         } else if (!tried) {
           // Hung up as the ring came, before the answer went out.
           await declineCall(store, action.account, action.roomId).catch(() => undefined);
@@ -278,9 +301,7 @@ export async function act(
     }
 
     case 'decline':
-      await whenRinging(store, action.account, action.roomId, () => {
-        declineCall(store, action.account, action.roomId).catch(() => undefined);
-      }).done;
+      await declineWhenRinging(store, action.account, action.roomId);
 
       return;
     case 'hangUp': {

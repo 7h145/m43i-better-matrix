@@ -10,6 +10,7 @@
 import type { Mentions } from '@better-matrix/matrix-native/types';
 
 import { mentionOf } from './html';
+import { markdownHtml } from './markdown';
 import {
   applySplices,
   type DraftPill,
@@ -388,7 +389,8 @@ type BlockKind =
   | { type: 'paragraph' }
   | { type: 'quote' }
   | { type: 'code' }
-  | { type: 'bullet' | 'numbered'; level: number };
+  /** A list item; a numbered one keeps the number typed before it (`3. `). */
+  | { type: 'bullet' | 'numbered'; level: number; number?: number };
 
 interface Block {
   kind: BlockKind;
@@ -530,7 +532,16 @@ export function outgoingText(draft: string, given: readonly DraftPill[] = []): O
 
   const mentions = sentMentions(blocks, found);
 
-  if (!formatted || body === '') return { body, html: null, mentions };
+  if (body === '') return { body, html: null, mentions };
+
+  // Readers show a plain body's Markdown formatted (as `typedBlocks` does). Markdown the draft
+  // holds and this parser doesn't (a table) goes as its body; words escaped to be taken literally
+  // (`\*not italic\*`) go with their HTML, escaped, so they show as typed.
+  if (!formatted) {
+    const literal = markdownHtml(draft) === null && markdownHtml(body) !== null;
+
+    return { body, html: literal ? literalHtml(body) : null, mentions };
+  }
 
   return { body, html: serialize(trimBlocks(blocks), found), mentions };
 }
@@ -672,7 +683,9 @@ function parseBlocks(text: string): Block[] {
     if (item) {
       // Two spaces a level, at most one level deeper than the item above.
       const level = Math.min(Math.floor((item[1] ?? '').length / 2), previousLevel + 1);
-      previous = { type: bullet ? 'bullet' : 'numbered', level };
+      previous = bullet
+        ? { type: 'bullet', level }
+        : { type: 'numbered', level, number: Number(numbered?.[2] ?? 1) };
       lines.push({ kind: previous, text: line.slice(item[0].length), code: false });
     } else if (quote) {
       previous = { type: 'quote' };
@@ -959,6 +972,18 @@ function findClose(source: string, from: number, delimiter: string): number {
 
 // ----- Matrix HTML, as Rune's `serialize_html` writes it --------------------------------------
 
+/**
+ * Plain words as Matrix HTML: escaped, so no reader reads Markdown in them, their lines, runs of
+ * spaces and indentation kept (a tab as four spaces).
+ */
+export function literalHtml(text: string): string {
+  return escapeHtml(text)
+    .replace(/\t/g, '    ')
+    .replace(/ (?= )/g, '&nbsp;')
+    .replace(/(^|\n) /g, '$1&nbsp;')
+    .replace(/\n/g, '<br>');
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"]/g, (c) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;',
@@ -1095,6 +1120,9 @@ function serialize(blocks: Block[], pills: Placeholders): string {
   const dirs = directions(blocks);
   let out = '';
   let i = 0;
+  // The number the next item of a numbered list goes on with past blank lines, as Markdown counts
+  // `1. a`, a blank line, `1. b`: one list, numbered 1 and 2.
+  let counting: number | null = null;
 
   while (i < blocks.length) {
     const block = blocks[i]!;
@@ -1117,6 +1145,7 @@ function serialize(blocks: Block[], pills: Placeholders): string {
         }
 
         out += `<pre${dir}><code>${lines.join('\n')}</code></pre>`;
+        counting = null;
         break;
       }
 
@@ -1139,10 +1168,21 @@ function serialize(blocks: Block[], pills: Placeholders): string {
             const next: 'ul' | 'ol' =
               open.length + 1 === depth ? list : (open[open.length - 1] ?? list);
 
-            out += `<${next}${dirs[i]}>`;
+            // A numbered list starts at its first item's number, as Markdown reads one: items
+            // apart (`1. a`, a blank line, `2. b`) keep counting rather than each reading 1.
+            const start: number =
+              next === 'ol' && open.length + 1 === depth && item.number !== undefined
+                ? depth === 1 && item.number === 1 && counting !== null
+                  ? counting
+                  : item.number
+                : 1;
+
+            if (open.length === 0) counting = next === 'ol' ? start : null;
+            out += `<${next}${start === 1 ? '' : ` start="${start}"`}${dirs[i]}>`;
             open.push(next);
           }
 
+          if (depth === 1 && counting !== null) counting++;
           out += `<li${dirs[i]}>${serializeRuns(blocks[i]!.runs, pills)}</li>`;
           i++;
         }
@@ -1153,10 +1193,13 @@ function serialize(blocks: Block[], pills: Placeholders): string {
 
       case 'quote':
         out += `<blockquote${dirs[i]}>${serializeRuns(block.runs, pills)}</blockquote>`;
+        counting = null;
         i++;
         break;
       case 'paragraph':
         out += `<p${dirs[i]}>${serializeRuns(block.runs, pills)}</p>`;
+
+        if (block.runs.some((run) => run.text.trim() !== '')) counting = null;
         i++;
         break;
     }
@@ -1438,8 +1481,13 @@ export function editDraft(body: string, html: string | null): EditDraft {
       case 'ol':
         endBlock();
 
-        if (end) lists.pop();
-        else lists.push({ ordered: tag === 'ol', count: 0 });
+        if (end) {
+          lists.pop();
+        } else {
+          const start = Number(/\bstart\s*=\s*["']?(\d+)/i.exec(attrs ?? '')?.[1] ?? 1);
+          lists.push({ ordered: tag === 'ol', count: start - 1 });
+        }
+
         line = '';
         break;
       case 'li': {

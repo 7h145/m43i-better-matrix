@@ -14,6 +14,7 @@
 // text.
 
 import { linkRanges } from './links';
+import { markdownHtml } from './markdown';
 import { mathToUnicode } from './math';
 import { parsePermalink } from './permalinks';
 import { SPOILER_FALLBACK } from './pills';
@@ -50,11 +51,23 @@ export type Block =
   | { type: 'code'; text: string }
   | { type: 'quote'; blocks: Block[] }
   | { type: 'list'; ordered: boolean; start: number; items: Block[][] }
+  /** A table: its head row (if it has one) and body rows, each as many cells as the widest. */
+  | { type: 'table'; head: Inline[][] | null; rows: Inline[][][] }
   | { type: 'rule' };
 
 /** A message's plain text as blocks: one paragraph, its web addresses made links. */
 export function plainBlocks(body: string): Block[] {
   return [{ type: 'paragraph', inlines: linkify([{ type: 'text', text: body, marks: {} }]) }];
+}
+
+/**
+ * Text sent without HTML (a plain body, a topic) as blocks: its Markdown formatted when it is
+ * written in Markdown (`markdown.ts`), else as plain text, as the desktop shows it.
+ */
+export function typedBlocks(body: string): Block[] {
+  const html = markdownHtml(body);
+
+  return html === null ? plainBlocks(body) : htmlBlocks(html);
 }
 
 /** A message's Matrix HTML as blocks. */
@@ -129,6 +142,10 @@ export function blocksText(blocks: Block[], spoilers: SpoilerText = 'words'): st
           return blocksText(block.blocks, spoilers);
         case 'list':
           return block.items.map((item) => blocksText(item, spoilers)).join('\n');
+        case 'table':
+          return [...(block.head ? [block.head] : []), ...block.rows]
+            .map((row) => row.map((cell) => inlinesText(cell, spoilers)).join('\t'))
+            .join('\n');
         case 'rule':
           return '';
       }
@@ -505,19 +522,8 @@ function toBlocks(nodes: Node[], marks: Marks): Block[] {
       blocks.push({ type: 'code', text });
     } else if (node.name === 'hr') {
       blocks.push({ type: 'rule' });
-    } else if (node.name === 'tr') {
-      // A table row reads as one line, its cells apart.
-      const cells = node.children.flatMap((cell) =>
-        cell.type === 'element'
-          ? [tidy(linkify(cell.children.flatMap((child) => toInlines(child, marks))))]
-          : [],
-      );
-
-      const inlines = cells.flatMap((cell, index) =>
-        index === 0 ? cell : [{ type: 'text' as const, text: ' · ', marks: {} }, ...cell],
-      );
-
-      if (inlines.length > 0) blocks.push({ type: 'paragraph', inlines });
+    } else if (node.name === 'table') {
+      blocks.push(...tableBlocks(node, marks));
     } else {
       blocks.push(...toBlocks(node.children, marks));
     }
@@ -526,6 +532,95 @@ function toBlocks(nodes: Node[], marks: Marks): Block[] {
   flush();
 
   return blocks;
+}
+
+/** The most cells a table shows as a grid: a ragged one padded out could be millions of views. */
+const TABLE_CELLS = 1000;
+
+/**
+ * A table's caption above it, then its cells: its head row (`<thead>`, or a first row of `<th>`
+ * alone) and body rows. One with more cells than a grid shows reads as lines instead, each row's
+ * cells apart (without the empty ones that pad it out).
+ */
+function tableBlocks(table: Element, marks: Marks): Block[] {
+  interface Row {
+    cells: Inline[][];
+    /** Whether every cell is a `<th>`. */
+    header: boolean;
+  }
+
+  const caption: Block[] = [];
+  const head: Row[] = [];
+  const body: Row[] = [];
+
+  const rowOf = (row: Element): Row => {
+    const cells = row.children.filter(
+      (cell): cell is Element =>
+        cell.type === 'element' && (cell.name === 'td' || cell.name === 'th'),
+    );
+
+    return {
+      cells: cells.map((cell) =>
+        tidy(linkify(cell.children.flatMap((child) => toInlines(child, marks)))),
+      ),
+      header: cells.length > 0 && cells.every((cell) => cell.name === 'th'),
+    };
+  };
+
+  const readRows = (node: Element, into: Row[]) => {
+    for (const child of node.children) {
+      if (child.type !== 'element') continue;
+
+      if (child.name === 'tr') into.push(rowOf(child));
+      else if (child.name === 'caption') caption.push(...toBlocks(child.children, marks));
+      else if (child.name === 'thead') readRows(child, head);
+      else if (child.name === 'tbody' || child.name === 'tfoot') readRows(child, into);
+    }
+  };
+
+  readRows(table, body);
+
+  // Without a `<thead>`, a first row of header cells alone heads the table.
+  if (head.length === 0 && body[0]?.header) head.push(...body.splice(0, 1));
+
+  const headRow = head[0]?.cells ?? null;
+
+  const rows = [...head.slice(1), ...body].flatMap((row) =>
+    row.cells.length > 0 ? [row.cells] : [],
+  );
+
+  const width = Math.max(headRow?.length ?? 0, ...rows.map((row) => row.length));
+
+  if (width === 0) return caption;
+
+  if (width * (rows.length + (headRow ? 1 : 0)) > TABLE_CELLS) {
+    const lines = [...(headRow ? [headRow] : []), ...rows].map((row): Block => {
+      let end = row.length;
+
+      while (end > 0 && row[end - 1]?.length === 0) end--;
+
+      return {
+        type: 'paragraph',
+        inlines: row
+          .slice(0, end)
+          .flatMap((cell, index) =>
+            index === 0 ? cell : [{ type: 'text' as const, text: ' · ', marks: {} }, ...cell],
+          ),
+      };
+    });
+
+    return [...caption, ...lines];
+  }
+
+  const padded = (row: Inline[][]) => [
+    ...row,
+    ...Array.from({ length: width - row.length }, (): Inline[] => []),
+  ];
+
+  return [
+    ...caption,
+    { type: 'table', head: headRow ? padded(headRow) : null, rows: rows.map(padded) },
+  ];
 }
 
 function withMark(marks: Marks, name: string): Marks {

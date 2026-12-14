@@ -4,10 +4,12 @@ import {
   applyLink,
   continueBlock,
   draftOf,
+  literalHtml,
   editDraft,
   type OutgoingText,
   outgoingText as outgoingTextOrNull,
 } from '../format';
+import { htmlBlocks } from '../html';
 import {
   type DraftPill,
   emotePill,
@@ -88,7 +90,39 @@ describe('outgoingText', () => {
   });
 
   it('should take escaped markers literally', () => {
-    expect(sent('\\*not italic\\*')).toEqual({ body: '*not italic*', html: null });
+    expect(sent('\\*not italic\\*')).toEqual({ body: '*not italic*', html: '*not italic*' });
+  });
+
+  it('should show escaped markers as typed to readers', () => {
+    expect(htmlBlocks(sent('\\*not italic\\*').html ?? '')).toEqual([
+      { type: 'paragraph', inlines: [{ type: 'text', text: '*not italic*', marks: {} }] },
+    ]);
+  });
+
+  it('should send a Markdown table it has no marker for as its body, for readers to format', () => {
+    expect(sent('| a | b |\n| - | - |\n| 1 | 2 |').html).toBeNull();
+  });
+
+  it("should keep a literal line's indentation", () => {
+    expect(htmlBlocks(literalHtml('if ok:\n    go'))).toEqual([
+      {
+        type: 'paragraph',
+        inlines: [{ type: 'text', text: 'if ok:\n\u00a0\u00a0\u00a0 go', marks: {} }],
+      },
+    ]);
+  });
+
+  it("should keep a literal line's single space and tab of indentation", () => {
+    expect(htmlBlocks(literalHtml('a\n b\n\tc'))).toEqual([
+      {
+        type: 'paragraph',
+        inlines: [{ type: 'text', text: 'a\n\u00a0b\n\u00a0\u00a0\u00a0 c', marks: {} }],
+      },
+    ]);
+  });
+
+  it('should send plain words without HTML', () => {
+    expect(sent('5 * 3 = 15').html).toBeNull();
   });
 
   it('should escape html in the text', () => {
@@ -108,6 +142,28 @@ describe('outgoingText', () => {
 
   it('should send a numbered list', () => {
     expect(sent('1. one\n2. two').html).toBe('<ol><li>one</li><li>two</li></ol>');
+  });
+
+  it('should keep counting a numbered list whose items stand apart', () => {
+    expect(sent('1. one\n\n2. two').html).toBe(
+      '<ol><li>one</li></ol><p></p><ol start="2"><li>two</li></ol>',
+    );
+  });
+
+  it('should keep counting a list numbered 1 throughout whose items stand apart', () => {
+    expect(sent('1. a\n\n1. b\n\n1. c').html).toBe(
+      '<ol><li>a</li></ol><p></p><ol start="2"><li>b</li></ol><p></p><ol start="3"><li>c</li></ol>',
+    );
+  });
+
+  it('should keep counting a numbered list past a line of spaces', () => {
+    expect(sent('1. a\n  \n1. b').html).toContain('<ol start="2"><li>b</li></ol>');
+  });
+
+  it('should start a numbered list afresh after words between', () => {
+    expect(sent('1. a\n\nthen\n\n1. b').html).toBe(
+      '<ol><li>a</li></ol><p></p><p>then</p><p></p><ol><li>b</li></ol>',
+    );
   });
 
   it('should nest an indented item in the list above', () => {
@@ -276,6 +332,10 @@ describe('activeBlocks', () => {
 });
 
 describe('draftOf', () => {
+  it('should read a numbered list from where it starts', () => {
+    expect(draftOf('', '<ol start="3"><li>c</li><li>d</li></ol>')).toBe('3. c\n4. d');
+  });
+
   it('should give the body of a message without html', () => {
     expect(draftOf('plain', null)).toBe('plain');
   });

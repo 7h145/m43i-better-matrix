@@ -66,16 +66,17 @@ const STEP_LIMIT: Duration = Duration::from_secs(20);
 /// A device in the call, as keys are sent: its user and device ID.
 type Device = (String, String);
 
+#[expect(clippy::too_many_arguments, reason = "the call's inputs, handed over by its task")]
 pub(super) async fn run(
     account: &Account,
     room: &Room,
     video: bool,
+    answering: bool,
     devices: DeviceChoice,
     mut controls: Controls,
     call: Call<'_>,
     http: Option<matrix_sdk::reqwest::Client>,
 ) -> Result<CallEnd, CallError> {
-    let own = Transport::Service(account.rtc_service().ok_or(CallError::Unavailable)?);
     let mut info = CallInfo {
         call: call.generation,
         account: account.id().clone(),
@@ -89,6 +90,14 @@ pub(super) async fn run(
         participants: Vec::new(),
     };
     call.report(&info);
+    // An app just woken to answer may not have heard back from the call service lookup yet: the
+    // call waits for it (as long as a step of joining may take) rather than fail at once.
+    let service = tokio::select! {
+        biased;
+        () = controls.hung_up() => return Ok(CallEnd::HungUp),
+        service = account.rtc_service_within(STEP_LIMIT) => service,
+    };
+    let own = Transport::Service(service.ok_or(CallError::Unavailable)?);
     let (events, live_events) = mpsc::unbounded_channel();
     let cx = Context {
         room: room.clone(),
@@ -106,6 +115,7 @@ pub(super) async fn run(
         // Media is encrypted end to end where the room is, as Element Call does.
         encrypted: room.encryption_state().is_encrypted(),
         video,
+        answering,
         events,
     };
     let mut session = Session::default();
@@ -217,6 +227,8 @@ struct Context {
     key_provider: KeyProvider,
     encrypted: bool,
     video: bool,
+    /// Whether it answers a ring: it joins only while someone else is in the call.
+    answering: bool,
     events: UnboundedSender<(Transport, RoomEvent)>,
 }
 
@@ -312,6 +324,11 @@ async fn set_up(
         info.camera = session.camera.as_ref().map(|shared| shared.capture.preview);
     }
     let (members, _) = cx.members().await;
+    // Everyone else left while it connected (the user's other devices aren't who called):
+    // answering doesn't start a call of its own, nor ring the caller back.
+    if cx.answering && !others_in(&members, cx.user_id.as_str()) {
+        return Err(CallError::NoCall);
+    }
     session.joined = true;
     let join = rtc::join(&cx.room, cx.user_id.clone(), &cx.device_id, cx.membership(None));
     session.delay_id = step("joining the room's call", STEP_LIMIT, join).await?;
@@ -323,6 +340,11 @@ async fn set_up(
     }
     tracing::info!(members = members.len(), "call: joined");
     Ok(Setup { key, members })
+}
+
+/// Whether anyone besides `user_id` (on any of their devices) is among `members`.
+fn others_in(members: &[Member], user_id: &str) -> bool {
+    members.iter().any(|member| member.user_id != user_id)
 }
 
 /// One step of joining, logged and bounded: a step that stalls fails the call and names itself,
@@ -1081,6 +1103,27 @@ async fn send_key(room: &Room, key: &OwnKey, devices: &HashSet<Device>) -> HashS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(user_id: &str, device_id: &str) -> Member {
+        Member {
+            user_id: user_id.into(),
+            device_id: device_id.into(),
+            member_id: format!("{user_id}:{device_id}"),
+            since: 0,
+            transport: None,
+            multi_sfu: false,
+        }
+    }
+
+    #[test]
+    fn a_call_holding_only_the_users_other_device_should_have_no_one_to_answer() {
+        assert!(!others_in(&[member("@me:x", "LAPTOP")], "@me:x"));
+    }
+
+    #[test]
+    fn a_call_holding_the_caller_should_have_someone_to_answer() {
+        assert!(others_in(&[member("@me:x", "LAPTOP"), member("@ada:x", "ADA")], "@me:x"));
+    }
 
     #[tokio::test]
     async fn a_step_that_stalls_should_fail_naming_itself() {

@@ -2118,42 +2118,8 @@ impl Engine {
             .thread_name("matrix-engine")
             .build()?;
         let (commands, receiver) = mpsc::unbounded_channel();
-        let (_signals, signal_receiver) = mpsc::unbounded_channel();
-        let state = State {
-            layout: StoreLayout::new(&config.data_dir),
-            sessions: Sessions::new(&config.data_dir, config.secrets),
-            holder: crate::account::Holder::engine(config.stores),
-            identity: config.identity,
-            oauth_redirect: config.oauth_redirect,
-            oauth_returns: HashMap::new(),
-            answers: HashMap::new(),
-            scans_qr: config.scans_qr,
-            sliding_sync,
-            pause_for_watch,
-            resync: Arc::default(),
-            sink: Arc::new(sink),
-            accounts: HashMap::new(),
-            tasks: JoinSet::new(),
-            running: HashMap::new(),
-            reading: HashSet::new(),
-            widget_runs: HashMap::new(),
-            live_shares: HashMap::new(),
-            http: crate::links::http_client().map_err(|e| e.to_string()),
-            #[cfg(feature = "native-media")]
-            signals: _signals,
-            #[cfg(feature = "native-media")]
-            call: None,
-            #[cfg(feature = "native-media")]
-            leaving: crate::calls::Leaving::default(),
-            #[cfg(feature = "native-media")]
-            rings: HashMap::new(),
-            #[cfg(feature = "native-media")]
-            next_ring: 0,
-            status_stamp: 0,
-            message_number: 0,
-            #[cfg(feature = "native-media")]
-            devices: crate::calls::DeviceChoice::default(),
-        };
+        let (signals, signal_receiver) = mpsc::unbounded_channel();
+        let state = State::new(config, Arc::new(sink), sliding_sync, pause_for_watch, signals);
         let thread = std::thread::Builder::new().name("matrix-engine".into()).spawn(move || {
             runtime.block_on(state.run(receiver, signal_receiver));
             // Blocking work still running (a secret store, a file) needn't hold the app up.
@@ -2319,6 +2285,18 @@ impl Ring {
     }
 }
 
+/// What answering a call whose ring is gone (it lapsed, or never came) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(feature = "native-media")]
+enum LapsedAnswer {
+    /// The room's MatrixRTC call is still under way, and the user isn't in it elsewhere: join it.
+    Join,
+    /// The user is already in that call on this device: nothing to do.
+    InCall,
+    /// No call to answer.
+    NoCall,
+}
+
 /// Whether the user is in the room's call on another device. One entry per device: this
 /// device's own (stale, after a crash) doesn't count.
 #[cfg(feature = "native-media")]
@@ -2421,6 +2399,9 @@ struct State {
     /// The number of the next ring.
     #[cfg(feature = "native-media")]
     next_ring: u64,
+    /// Rings waiting for their account's call service lookup, by room: each ring's number.
+    #[cfg(feature = "native-media")]
+    deferred: HashMap<(AccountId, String), u64>,
     /// When the last status was chosen (`Command::SetStatus`), in ms since the epoch: each is
     /// stamped later than the one before, even within one millisecond.
     status_stamp: u64,
@@ -2432,6 +2413,54 @@ struct State {
 }
 
 impl State {
+    fn new(
+        config: EngineConfig,
+        sink: Arc<dyn EventSink>,
+        sliding_sync: bool,
+        pause_for_watch: bool,
+        signals: mpsc::UnboundedSender<crate::calls::Signal>,
+    ) -> Self {
+        #[cfg(not(feature = "native-media"))]
+        drop(signals);
+        Self {
+            layout: StoreLayout::new(&config.data_dir),
+            sessions: Sessions::new(&config.data_dir, config.secrets),
+            holder: crate::account::Holder::engine(config.stores),
+            identity: config.identity,
+            oauth_redirect: config.oauth_redirect,
+            oauth_returns: HashMap::new(),
+            answers: HashMap::new(),
+            scans_qr: config.scans_qr,
+            sliding_sync,
+            pause_for_watch,
+            resync: Arc::default(),
+            sink,
+            accounts: HashMap::new(),
+            tasks: JoinSet::new(),
+            running: HashMap::new(),
+            reading: HashSet::new(),
+            widget_runs: HashMap::new(),
+            live_shares: HashMap::new(),
+            http: crate::links::http_client().map_err(|e| e.to_string()),
+            #[cfg(feature = "native-media")]
+            signals,
+            #[cfg(feature = "native-media")]
+            call: None,
+            #[cfg(feature = "native-media")]
+            leaving: crate::calls::Leaving::default(),
+            #[cfg(feature = "native-media")]
+            rings: HashMap::new(),
+            #[cfg(feature = "native-media")]
+            next_ring: 0,
+            #[cfg(feature = "native-media")]
+            deferred: HashMap::new(),
+            status_stamp: 0,
+            message_number: 0,
+            #[cfg(feature = "native-media")]
+            devices: crate::calls::DeviceChoice::default(),
+        }
+    }
+
     /// Where the app's answers to `request`'s questions go ([`Command::Answer`]).
     fn answers_for(&mut self, request: RequestId) -> mpsc::UnboundedReceiver<Answer> {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -2577,6 +2606,20 @@ impl State {
         self.call = Some(crate::calls::start(account, room_id, start, devices, sink, http, previous));
     }
 
+    /// What answering a call in `room_id` does once its ring is gone.
+    #[cfg(feature = "native-media")]
+    fn lapsed_answer(&self, found: &Account, account: &AccountId, room_id: &str) -> LapsedAnswer {
+        if self.call.as_ref().is_some_and(|call| !call.is_over() && call.is_in(account, room_id)) {
+            return LapsedAnswer::InCall;
+        }
+        let under_way = room_of(found, room_id).is_some_and(|room| {
+            room.state() == matrix_sdk::RoomState::Joined
+                && call_under_way(&room, &found.sticky)
+                && !joined_elsewhere(&room, &found.sticky)
+        });
+        if under_way { LapsedAnswer::Join } else { LapsedAnswer::NoCall }
+    }
+
     #[cfg(feature = "native-media")]
     fn end_ring(&mut self, account: &AccountId, room_id: &str) -> Option<Ring> {
         let (_, ring) = self.rings.remove(&(account.clone(), room_id.to_owned()))?;
@@ -2688,16 +2731,20 @@ impl State {
                     call.send(crate::calls::Control::Signal(signal.clone()));
                 }
                 // A ring is over once its session emptied, or once the user joined it from
-                // another device.
-                if matches!(self.rings.get(&(account.clone(), room_id.clone())), Some((_, Ring::Rtc { .. }))) {
+                // another device; so is one still waiting for the call service lookup.
+                let key = (account.clone(), room_id.clone());
+                let rings = matches!(self.rings.get(&key), Some((_, Ring::Rtc { .. })));
+                if rings || self.deferred.contains_key(&key) {
                     let found = self.accounts.get(account).map(|r| &r.account);
                     let over =
                         found.and_then(|found| room_of(found, room_id).map(|room| (room, &found.sticky))).is_some_and(
                             |(room, sticky)| !call_under_way(&room, sticky) || joined_elsewhere(&room, sticky),
                         );
                     if over {
-                        let (account, room_id) = (account.clone(), room_id.clone());
-                        self.end_ring(&account, &room_id);
+                        self.deferred.remove(&key);
+                        if rings {
+                            self.end_ring(&key.0, &key.1);
+                        }
                     }
                 }
             }
@@ -2712,12 +2759,27 @@ impl State {
                         && call_under_way(&room, &found.sticky)
                         && !joined_elsewhere(&room, &found.sticky)
                 });
-                if until <= now_ms()
-                    || me == caller
-                    || ours(&account, &room_id)
-                    || found.rtc_service().is_none()
-                    || !live
-                {
+                if until <= now_ms() || me == caller || ours(&account, &room_id) || !live {
+                    return;
+                }
+                // An app just woken by a push may hear the ring before its call service lookup
+                // answered: the ring is heard again once it does, while it still rings. Only an
+                // answer naming no service drops it.
+                if !found.rtc_looked_up() {
+                    let (found, signals) = (found.clone(), self.signals.clone());
+                    let until = crate::calls::ring_deadline(until, now_ms());
+                    let wait = std::time::Duration::from_millis(until.saturating_sub(now_ms()));
+                    let ring = self.next_ring;
+                    self.next_ring += 1;
+                    self.deferred.insert((account.clone(), room_id.clone()), ring);
+                    tokio::spawn(async move {
+                        found.rtc_service_within(wait).await;
+                        let signal = Box::new(Signal::Ring { account, room_id, caller, video, until });
+                        let _ = signals.send(Signal::Deferred { ring, signal });
+                    });
+                    return;
+                }
+                if found.rtc_service().is_none() {
                     return;
                 }
                 self.ring(account, room_id, caller, Ring::Rtc { video, until });
@@ -2725,6 +2787,15 @@ impl State {
             Signal::Left { account, room_id } => {
                 self.leave_calls_in(&account, &room_id);
                 drop(self.end_locations(|owner, room| owner == &account && room == room_id));
+            }
+            Signal::Deferred { ring, signal } => {
+                if let Signal::Ring { ref account, ref room_id, .. } = *signal {
+                    let key = (account.clone(), room_id.clone());
+                    if self.deferred.get(&key) == Some(&ring) {
+                        self.deferred.remove(&key);
+                        self.signal(*signal);
+                    }
+                }
             }
             Signal::RingLapsed { account, room_id, ring } => {
                 if self.ringing(&account, &room_id, ring) {
@@ -2930,6 +3001,7 @@ impl State {
             }
             #[cfg(feature = "native-media")]
             Command::AnswerCall { account, room_id, video } => {
+                self.deferred.remove(&(account.clone(), room_id.clone()));
                 let ring = self.end_ring(&account, &room_id).filter(|ring| ring.until() > now_ms());
                 let result = match (self.account(&account), ring) {
                     (Ok(found), Some(Ring::Rtc { .. })) => {
@@ -2940,7 +3012,16 @@ impl State {
                         self.start_call(found, room_id, crate::calls::Start::Answer { video, invite });
                         Ok(())
                     }
-                    (Ok(_), None) => Err(crate::calls::CallError::NoCall.to_string()),
+                    // The ring lapsed (a phone woken by it may take longer to answer than it
+                    // rings), but the room's call may still be under way: answering joins it.
+                    (Ok(found), None) => match self.lapsed_answer(&found, &account, &room_id) {
+                        LapsedAnswer::Join => {
+                            self.start_call(found, room_id, crate::calls::Start::Rtc { video });
+                            Ok(())
+                        }
+                        LapsedAnswer::InCall => Ok(()),
+                        LapsedAnswer::NoCall => Err(crate::calls::CallError::NoCall.to_string()),
+                    },
                     (Err(error), _) => Err(error.to_string()),
                 };
                 self.sink.emit(Event::Finished { request, result });
@@ -2948,6 +3029,7 @@ impl State {
             }
             #[cfg(feature = "native-media")]
             Command::DeclineCall { account, room_id } => {
+                self.deferred.remove(&(account.clone(), room_id.clone()));
                 if let (Some(Ring::Direct { invite, .. }), Ok(found)) =
                     (self.end_ring(&account, &room_id), self.account(&account))
                 {
@@ -7361,6 +7443,179 @@ mod tests {
             scans_qr,
         };
         (Engine::start(config, sink).expect("engine starts"), received)
+    }
+
+    /// An engine state with one account, the test server's room synced, Ada in its MatrixRTC call
+    /// when `in_call`; what it emits, and the call signals it sends itself.
+    #[cfg(feature = "native-media")]
+    async fn calling(
+        server: &crate::test_server::Server,
+        in_call: bool,
+    ) -> (State, Account, std_mpsc::Receiver<Event>, mpsc::UnboundedReceiver<crate::calls::Signal>) {
+        let (events, received) = std_mpsc::channel();
+        let sink: Arc<dyn EventSink> = Arc::new(move |event| {
+            let _ = events.send(event);
+        });
+        let config = EngineConfig {
+            data_dir: std::env::temp_dir().join(format!("matrix-core-calling-{}", std::process::id())),
+            secrets: Arc::new(MemorySecrets::default()),
+            identity: ClientIdentity { name: "Test".into(), uri: "https://example.org".parse().unwrap() },
+            oauth_redirect: crate::OAuthRedirect::Loopback,
+            stores: StoreSharing::Alone,
+            scans_qr: false,
+        };
+        let (signals, heard) = mpsc::unbounded_channel();
+        let mut state = State::new(config, sink, true, false, signals);
+        let running = running_with(server, |_| Vec::new()).await;
+        let account = running.account.clone();
+        if in_call {
+            let now = now_ms();
+            let ada = serde_json::json!({
+                "type": "org.matrix.msc4143.rtc.member", "sender": "@ada:example.org", "event_id": "$ada",
+                "origin_server_ts": now, "msc4354_sticky": { "duration_ms": 3_600_000 },
+                "content": {
+                    "slot_id": "m.call#ROOM",
+                    "application": { "type": "m.call" },
+                    "transports": { "published": [
+                        { "type": "livekit", "livekit_service_url": "https://jwt.example.org", "livekit_alias": "!room" }
+                    ] },
+                    "member": { "id": "ada", "device_id": "ADA", "user_id": "@ada:example.org", "membership": "join" },
+                    "msc4354_sticky_key": "ada",
+                }
+            });
+            assert!(account.sticky.heard(ROOM, &ada, true, now).is_some(), "Ada is in the call");
+        }
+        state.accounts.insert(account.id().clone(), running);
+        (state, account, received, heard)
+    }
+
+    #[cfg(feature = "native-media")]
+    const ROOM: &str = "!room:example.org";
+
+    #[cfg(feature = "native-media")]
+    fn ada_rings(account: &Account) -> crate::calls::Signal {
+        crate::calls::Signal::Ring {
+            account: account.id().clone(),
+            room_id: ROOM.into(),
+            caller: "@ada:example.org".into(),
+            video: false,
+            until: now_ms() + 30_000,
+        }
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn a_ring_heard_before_the_call_service_lookup_answers_should_ring_once_it_answers() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, _events, mut heard) = calling(&server, true).await;
+        state.signal(ada_rings(&account));
+        assert!(state.rings.is_empty(), "nothing to ring through yet");
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let again = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("heard again");
+        state.signal(again.expect("a signal"));
+        assert!(state.rings.contains_key(&(account.id().clone(), ROOM.to_owned())));
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn a_ring_declined_while_its_call_service_was_looked_up_should_not_ring() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, events, mut heard) = calling(&server, true).await;
+        state.signal(ada_rings(&account));
+        let decline = Command::DeclineCall { account: account.id().clone(), room_id: ROOM.into() };
+        state.dispatch(Envelope { request: RequestId(1), command: decline });
+        assert_eq!(finished(&events, RequestId(1)), Ok(()));
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let again = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("heard again");
+        state.signal(again.expect("a signal"));
+        assert!(state.rings.is_empty());
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn a_ring_answered_elsewhere_while_its_call_service_was_looked_up_should_not_ring() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, _events, mut heard) = calling(&server, true).await;
+        state.signal(ada_rings(&account));
+        // The user's laptop joins the call, then leaves it, before the lookup answers.
+        let me = account.id().to_string();
+        let now = now_ms();
+        let laptop = serde_json::json!({
+            "type": "org.matrix.msc4143.rtc.member", "sender": me, "event_id": "$laptop",
+            "origin_server_ts": now, "msc4354_sticky": { "duration_ms": 3_600_000 },
+            "content": {
+                "slot_id": "m.call#ROOM",
+                "application": { "type": "m.call" },
+                "transports": { "published": [
+                    { "type": "livekit", "livekit_service_url": "https://jwt.example.org", "livekit_alias": "!room" }
+                ] },
+                "member": { "id": "laptop", "device_id": "LAPTOP", "user_id": me, "membership": "join" },
+                "msc4354_sticky_key": "laptop",
+            }
+        });
+        assert!(account.sticky.heard(ROOM, &laptop, true, now).is_some(), "the laptop is in the call");
+        state.signal(crate::calls::Signal::Members { account: account.id().clone(), room_id: ROOM.into() });
+        account.sticky.left(ROOM, &me);
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let again = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("heard again");
+        state.signal(again.expect("a signal"));
+        assert!(state.rings.is_empty());
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn a_ring_waiting_for_its_call_service_should_ring_no_longer_than_any_ring() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, _events, mut heard) = calling(&server, true).await;
+        let ten_minutes = now_ms() + 10 * 60 * 1000;
+        let ring = crate::calls::Signal::Ring {
+            account: account.id().clone(),
+            room_id: ROOM.into(),
+            caller: "@ada:example.org".into(),
+            video: false,
+            until: ten_minutes,
+        };
+        state.signal(ring);
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let again = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.expect("heard again");
+        state.signal(again.expect("a signal"));
+        let (_, ring) = state.rings.get(&(account.id().clone(), ROOM.to_owned())).expect("rings");
+        assert!(ring.until() <= now_ms() + crate::calls::RING_CAP);
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn a_ring_should_not_ring_when_the_homeserver_names_no_call_service() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, _events, mut heard) = calling(&server, true).await;
+        account.rtc_answered(None);
+        state.signal(ada_rings(&account));
+        assert!(state.rings.is_empty());
+        assert!(tokio::time::timeout(Duration::from_millis(100), heard.recv()).await.is_err(), "not heard again");
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn answering_after_the_ring_lapsed_should_join_the_call_still_under_way() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, events, _heard) = calling(&server, true).await;
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let answer = Command::AnswerCall { account: account.id().clone(), room_id: ROOM.into(), video: false };
+        state.dispatch(Envelope { request: RequestId(1), command: answer });
+        assert_eq!(finished(&events, RequestId(1)), Ok(()));
+        assert!(state.call.as_ref().is_some_and(|call| call.is_in(account.id(), ROOM)));
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn answering_with_no_ring_and_no_call_under_way_should_fail() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        let (mut state, account, events, _heard) = calling(&server, false).await;
+        account.rtc_answered(Some("https://livekit.example.org".into()));
+        let answer = Command::AnswerCall { account: account.id().clone(), room_id: ROOM.into(), video: false };
+        state.dispatch(Envelope { request: RequestId(1), command: answer });
+        assert_eq!(finished(&events, RequestId(1)), Err(crate::calls::CallError::NoCall.to_string()));
+        assert!(state.call.is_none());
     }
 
     fn finished(events: &std_mpsc::Receiver<Event>, request: RequestId) -> Result<(), String> {

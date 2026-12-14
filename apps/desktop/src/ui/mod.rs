@@ -123,7 +123,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut body = row().w_full().grow(1.0).min_h(0.0);
     if !s.accounts.is_empty() && !room_window {
-        body = body.child(rail::rail(s, account, &p));
+        body = body.child(rail::rail(s, account, &p, cx));
     }
     let mut base = col().w_full().h_full().fill(p.bg);
 
@@ -145,7 +145,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panels = match (&s.popover, account) {
         (Some(Popover::AccountSwitcher), _) => {
             let window = cx.layout_size("root").unwrap_or([1200.0, 760.0]);
-            vec![account_menu::account_menu(s, window, &p)]
+            vec![account_menu::account_menu(s, window, &p, cx.unix_ms().max(0) as u64)]
         }
         (Some(Popover::RoomMenu { room_id, section, submenu }), Some(account)) => {
             let height = cx.layout_size("root").map_or(760.0, |size| size[1]);

@@ -76,6 +76,33 @@ export function htmlBlocks(html: string): Block[] {
   return toBlocks(buildTree(html).children, {});
 }
 
+/** Only a visible inline image with the same label can confirm a long press. */
+export function hasInlineEmoji(blocks: Block[], url: string, label: string): boolean {
+  function contains(inlines: Inline[]) {
+    return inlines.some(
+      (item) => item.type === 'emote' && item.url === url && item.label === label,
+    );
+  }
+
+  function matches(block: Block): boolean {
+    switch (block.type) {
+      case 'paragraph':
+      case 'heading':
+        return contains(block.inlines);
+      case 'quote':
+        return block.blocks.some(matches);
+      case 'list':
+        return block.items.some((item) => item.some(matches));
+      case 'table':
+        return block.head?.some(contains) || block.rows.some((row) => row.some(contains));
+      default:
+        return false;
+    }
+  }
+
+  return blocks.some(matches);
+}
+
 /**
  * Whether a message's Matrix HTML holds a spoiler (an element marked `data-mx-spoiler`), shown
  * or not: such a message offers no link to preview or GIF to play, since the plain body a link

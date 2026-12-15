@@ -134,8 +134,8 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
     picture. Tables become pipe tables, code blocks use fences in their language and ☑/☐ list
     items become tasks. Empty items keep their place and the reply fallback is dropped.
     HTML Markdown can't hold keeps the classic layout below: spoilers, formulas,
-    underline, a line break in inline code or a heading, a custom emoji without an ASCII short
-    code (or two pictures under one, or words spelling its short code), a table too large to
+    underline, a line break in inline code or a heading, a custom emoji inside a link or without
+    an ASCII short code (or two pictures under one, or words spelling its short code), a table too large to
     fill out or wider than the renderer's 128 columns, and anything whose Markdown, read back, shows
     other words, other spacing between them or other inline formatting than the HTML
     (`<b>Note:</b>text`, which Markdown's emphasis can't hug). Lists in a row alternate their
@@ -363,7 +363,15 @@ screenshots, voice memos, and images, PDFs, videos and recordings that open larg
   directly into the user's own pack as an emoji. Its + opens the image chooser, then
   `Modal::AddEmoji` shows a local preview (Rune's worker fits the first frame) and an editable
   short code from the filename. Only Upload sends the unencrypted original. The picker returns
-  filtered to that code, with the draft left alone. After a change the packs shown are listed again; other
+  filtered to that code, with the draft left alone.
+- **Saving a received emoji** uses the same preview and short code field. A right-click on a
+  visible emoji in the message text opens the preview for that picture. The surrounding
+  text keeps its message menu. Right-clicking an image reaction offers it in the
+  list of reactors. The initial name comes from the inline label, a known pack entry or
+  `emoji` when only the address is known. Save adds just that image as an emoticon to the
+  personal pack (`NewPackImageSource::Media`), reusing the original `mxc://` URI without
+  uploading the preview. It returns to the message without reacting or changing the draft.
+  After a change the packs shown are listed again; other
   rooms' lists are dropped and listed when next needed.
 - **GIF search** (`Command::SearchGifs`, `matrix_core::gif_search`): GIPHY, with the user's
   own API key (Settings → Messages & media → GIF search, or the picker's GIF tab, which asks for it with

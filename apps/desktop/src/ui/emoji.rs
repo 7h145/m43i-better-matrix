@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use matrix_core::PackImage;
+use matrix_core::{MediaRef, PackImage, TimelineKey};
 use rune::{Align, El, ScrollSpec, Side, col, el, icon, row, text, text_input};
 
 use super::components::{ButtonKind, button, dialog, divider, field_input, icon_button, labelled, popover_panel};
@@ -385,7 +385,29 @@ pub fn picker(s: &State, chosen_for: &EmojiFor, anchor: String, p: &Palette) -> 
     }
 }
 
-/// The file stays local until the user confirms the preview and short code.
+/// A reaction has no label. Suggest a short code from the room's packs if we know one.
+pub fn save_action(s: &State, key: &TimelineKey, url: &str, p: &Palette) -> Option<El> {
+    let media = MediaRef::from_mxc(url)?;
+    let image = s.media.image(&media).or_else(|| s.media.image(&MediaRef::opaque(url)))?.clone();
+    let code = s
+        .image_packs(s.nav.account.as_ref()?, &key.room_id)
+        .flat_map(|pack| &pack.images)
+        .find(|image| image.url == url)
+        .map_or("emoji", |image| image.shortcode.as_str())
+        .to_owned();
+    let title = t!("actions.add_to_emoji");
+    let leading =
+        el().size(28.0, 28.0).center().child(el().size(22.0, 22.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit));
+    let key = key.clone();
+    Some(
+        super::components::menu_row(leading, title, None, None, p)
+            .key(format!("save-emoji-{url}"))
+            .label(format!("{title} :{code}:"))
+            .on_press(move |s: &mut State| s.add_to_my_emoji(key.clone(), media.clone(), image.clone(), &code)),
+    )
+}
+
+/// Confirm the picture and short code before uploading a file or saving a Matrix image.
 pub fn upload_dialog(s: &State, p: &Palette) -> Option<El> {
     let upload = s.packs.upload.as_ref()?;
     let busy = upload.saving.is_some();
@@ -406,6 +428,11 @@ pub fn upload_dialog(s: &State, p: &Palette) -> Option<El> {
         .read_only(busy)
         .on_edit(State::emoji_code)
         .on_submit(|s: &mut State, _| s.upload_emoji());
+    let (title, hint, action) = if upload.received() {
+        (t!("actions.add_to_emoji"), t!("emoji.save_hint"), t!("common.save"))
+    } else {
+        (t!("emoji.add"), t!("emoji.upload_hint"), t!("emoji.upload"))
+    };
     let content = col()
         .w_full()
         .gap(14.0)
@@ -414,14 +441,14 @@ pub fn upload_dialog(s: &State, p: &Palette) -> Option<El> {
         .children(
             upload.problem(s).map(|problem| text(problem).key("emoji-problem").font(font::META).color(p.danger).wrap()),
         )
-        .child(text(t!("emoji.upload_hint")).font(font::META).color(p.text_muted).wrap());
+        .child(text(hint).font(font::META).color(p.text_muted).wrap());
     let close = if busy { t!("common.close") } else { t!("common.cancel") };
-    let save = if busy { t!("packs.saving") } else { t!("emoji.upload") };
+    let save = if busy { t!("packs.saving") } else { action };
     let buttons = vec![
         button(close, ButtonKind::Secondary, true, p).key("emoji-cancel").on_press(State::close_modal),
         button(save, ButtonKind::Primary, upload.can_save(s), p).key("emoji-upload").on_press(State::upload_emoji),
     ];
-    Some(dialog("new-emoji", t!("emoji.add"), content, buttons, p).w(408.0))
+    Some(dialog("new-emoji", title, content, buttons, p).w(408.0))
 }
 
 #[cfg(test)]

@@ -281,6 +281,10 @@ Date: 2026-11-16
   picture from the library. In the same sheet the user previews it and names it before uploading
   it unencrypted as a personal emoji (`AddImages`). The picker then searches for that short code,
   leaving insertion up to the user. The demo engine serves picked pictures from their local paths.
+  - **Removing a custom emoji** (ADR 0007): in the composer or reaction picker, a long press
+    or the screen reader's Remove action asks for confirmation with a native alert. Only
+    editable packs offer removal. Holding a read-only emoji does nothing. Removing an entry
+    keeps the picker open with the same search.
   - **Saving a received emoji** (ADR 0007): a long press on a visible inline emoji opens
     `save-emoji` for that picture. The sheet checks its address and label against the live
     message and respects media visibility. A long press on an image reaction offers

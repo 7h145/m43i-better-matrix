@@ -739,6 +739,7 @@
   "timeline.jump_newest": "Zu Neuesten springen",
   "timeline.jump_unread": "Zu Ungelesenen springen",
   "timeline.jump_hide": "Ausblenden",
+  "timeline.row_failed": "Diese Nachricht kann nicht angezeigt werden.",
   "timeline.start": "Hier beginnt {{room}}.",
   "timeline.start_hidden_invited": "Nachrichten von vor deiner Einladung sind durch die Einstellungen dieses Raums verborgen.",
   "timeline.start_hidden_joined": "Nachrichten von vor deinem Beitritt sind durch die Einstellungen dieses Raums verborgen.",

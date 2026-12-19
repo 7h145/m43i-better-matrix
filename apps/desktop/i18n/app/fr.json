@@ -739,6 +739,7 @@
   "timeline.jump_newest": "Aller aux plus récents",
   "timeline.jump_unread": "Aller aux non lus",
   "timeline.jump_hide": "Masquer",
+  "timeline.row_failed": "Ce message ne peut pas être affiché.",
   "timeline.start": "C'est le tout début de {{room}}.",
   "timeline.start_hidden_invited": "Les messages antérieurs à votre invitation sont masqués par les réglages de ce salon.",
   "timeline.start_hidden_joined": "Les messages antérieurs à votre arrivée sont masqués par les réglages de ce salon.",

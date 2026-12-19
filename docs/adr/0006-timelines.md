@@ -528,6 +528,10 @@ see who is typing there.
     after a reached divider. It replans when the timeline revision or ignored users change.
   - The revision is the list's `virtual_rows_version`, so Rune skips asking for row keys on a
     commit that left the timeline alone.
+- **A row that panics** (desktop) takes only itself: each is built in Rune's `panic_boundary`, which
+  shows a line in its place (`timeline.row_failed`) and tries again once the timeline changes. It
+  catches a panic while building the row's view. Planning the rows, layout, paint and handlers (which
+  change state) are outside it.
 - **Read indicators:** `Message::read_receipts` carries the SDK's read positions (user ID and
   optional receipt time), excluding the signed-in account, newest receipts first with stable ID
   ties. SDK tracking uses message-like events, so a receipt on a later state event still marks the

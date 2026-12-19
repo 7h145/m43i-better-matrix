@@ -87,17 +87,23 @@ pub enum AttachmentAction {
     Open,
     /// Shows the file the user downloaded selected in the system's file manager.
     Reveal,
+    /// Moves the file the user downloaded to the system's trash.
+    Trash,
+    /// Previews the file in macOS's Quick Look.
+    QuickLook,
 }
 
 impl State {
-    /// The download of `media` was saved at `path`: its menus offer to show it there.
+    /// The download of `media` was saved at `path`: its menus offer to show it there. A download
+    /// it replaced there is gone, so that one's menus don't act on this file.
     pub fn download_saved(&mut self, media: MediaRef, path: PathBuf) {
+        self.downloads.retain(|_, saved| *saved != path);
         self.downloads.insert(media, path);
     }
 
-    /// The files asked to be opened or shown in their folder (headless shells keep them).
+    /// What the system was asked to do with files (headless shells keep it).
     #[cfg(test)]
-    pub fn shell_path_requests(&self) -> Vec<rune::PathRequest> {
+    pub fn shell_path_requests(&self) -> Vec<(PathBuf, crate::platform::PathUse)> {
         self.shell.path_requests()
     }
 
@@ -167,6 +173,23 @@ impl State {
                 self.dispatch(Command::SaveMedia { account, media, path: path.clone() }, Purpose::OpenFile(path));
             }
             AttachmentAction::Open => {}
+            AttachmentAction::QuickLook => {
+                let path = self.shell.attachment_path(&file.name);
+                self.dispatch(Command::SaveMedia { account, media, path: path.clone() }, Purpose::QuickLook(path));
+            }
+            AttachmentAction::Trash => {
+                let Some(path) = self.downloads.get(&media).cloned() else { return };
+                let failed = |error: rune::TrashError| super::Notice::problem(tf!("notice.trash", error = error));
+                let asked = tx.trash_paths([path], move |s: &mut State, trashed, _| match trashed {
+                    Ok(()) => {
+                        s.downloads.remove(&media);
+                    }
+                    Err(error) => s.notice = Some(failed(error)),
+                });
+                if let Err(error) = asked {
+                    self.notice = Some(failed(error));
+                }
+            }
             AttachmentAction::Reveal => {
                 let revealed = self.downloads.get(&media).map(|path| self.shell.reveal_path(path));
                 if let Some(Err(error)) = revealed {

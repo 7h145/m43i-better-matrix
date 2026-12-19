@@ -274,7 +274,10 @@ fn markdown(
 ) -> El {
     let style = markdown_style(color, p);
     let (me, palette, frame_key) = (look.me.to_owned(), *p, key.to_owned());
-    let source = rules_as_code(diagrams_as_code(hashtags_as_links(named_mentions(source, look.names))));
+    let source = hashtags_as_links(named_mentions(source, look.names));
+    // After the hashtags, which would read the `#93` this may write.
+    let source = matrix_core::markdown::brackets_as_words(&source);
+    let source = rules_as_code(diagrams_as_code(source));
     // Blocks keyed by where they start, as the classic layout keys its lines.
     let blocks: Vec<_> =
         matrix_core::markdown::block_starts(&source).into_iter().map(|at| (at, format!("{key}-{at}"))).collect();
@@ -1146,6 +1149,69 @@ mod tests {
     fn diff_block(s: &State, _: &mut rune::Cx<State>) -> El {
         let rich = crate::state::rich_body("```diff\n-a\n+b\n```", None).unwrap_or_default();
         formatted("message", &rich, test_look(s), &super::super::theme::palette(true))
+    }
+
+    thread_local! {
+        /// What [`given`] draws: a runtime's view is a plain function.
+        static GIVEN: std::cell::RefCell<RichText> = std::cell::RefCell::default();
+    }
+
+    fn given(s: &State, _: &mut rune::Cx<State>) -> El {
+        GIVEN.with_borrow(|rich| formatted("message", rich, test_look(s), &super::super::theme::palette(true)))
+    }
+
+    /// The words a message drawn from `rich` shows, and whether it drew a code card.
+    fn shown(rich: RichText) -> (Vec<String>, bool) {
+        GIVEN.set(rich);
+        let mut rt = Runtime::new(State::detached(), given, (500.0, 300.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        // Without the marks the renderer keeps a run's reading direction with.
+        let words =
+            rt.elements().into_iter().filter_map(|e| e.text).map(|text| text.replace(['\u{2066}', '\u{2069}'], ""));
+        (words.collect(), !copy_buttons(&rt).is_empty())
+    }
+
+    #[test]
+    fn words_in_brackets_should_show_as_written_rather_than_as_a_formula() {
+        for (html, words) in [
+            ("<p>[note]</p>", "[note]"),
+            ("<p>see [note] and <em>bold</em> [1]</p>", "see [note] and bold [1]"),
+            ("<h2>[WIP] plan</h2>", "[WIP] plan"),
+            ("<blockquote>[quoted]</blockquote>", "[quoted]"),
+            ("<ul><li>[item]</li></ul>", "[item]"),
+            ("<p><a href=\"https://x.org\">[link]</a></p>", "[link]"),
+        ] {
+            let (texts, card) = shown(RichText::from_html(html));
+            assert!(texts.iter().any(|text| text == words), "{html}: {texts:?}");
+            assert!(!card, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_list_in_brackets_after_words_should_show_as_written() {
+        let (texts, card) = shown(RichText::from_html("<p><strong>Config:</strong><br>[<br>1, 2<br>]</p>"));
+        assert!(texts.iter().any(|text| text == "Config:\n[\n1, 2\n]") && !card, "{texts:?}");
+    }
+
+    #[test]
+    fn brackets_between_dollars_should_show_no_character_reference() {
+        for html in ["<p>Let $x \\in [0,1]$ and <strong>y</strong></p>", "<p>$$[a, b]$$</p>"] {
+            let (texts, _) = shown(RichText::from_html(html));
+            assert!(texts.iter().all(|text| !text.contains("&#")), "{html}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn brackets_escaped_in_a_plain_body_should_show_as_words() {
+        let (texts, card) = shown(crate::state::rich_body(r"**a** \[b\]", None).unwrap_or_default());
+        assert!(texts.iter().any(|text| text == "a [b]") && !card, "{texts:?}");
+    }
+
+    #[test]
+    fn a_mentions_name_in_brackets_should_show_as_written() {
+        let (texts, _) =
+            shown(RichText::from_html("<p>hi <a href=\"https://matrix.to/#/@ada:x.org\">Ada [Ops]</a></p>"));
+        assert!(texts.iter().any(|text| text.contains("Ada [Ops]")), "{texts:?}");
     }
 
     #[test]

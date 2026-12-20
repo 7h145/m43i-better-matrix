@@ -2,7 +2,12 @@
 // joined opens at once (at the linked message); anything else opens the link screen, which looks
 // the room up (or the person) for one account and offers to join (or chat).
 
-import type { AccountId, Person, RoomPreview } from '@better-matrix/matrix-native/types';
+import type {
+  AccountId,
+  AccountSummary,
+  Person,
+  RoomPreview,
+} from '@better-matrix/matrix-native/types';
 
 import type { Key } from '../i18n';
 
@@ -18,7 +23,9 @@ export type LinkRoute =
   /** The link screen, acting for `account` (`null` while no account is signed in). */
   | { type: 'screen'; account: AccountId | null }
   /** Not a link to anything in Matrix. */
-  | { type: 'invalid' };
+  | { type: 'invalid' }
+  /** Nowhere: the one account the link is for went. */
+  | { type: 'gone' };
 
 /**
  * The accounts that have joined the room or space `roomId`, `preferred` first, then in the order
@@ -39,32 +46,55 @@ export function joinedAccounts(
     : joined;
 }
 
-/** The account a link acts for: `preferred` (the account it was tapped in) when signed in, else the one on screen. */
-export function linkAccount(state: State, preferred: AccountId | null = null): AccountId | null {
+/**
+ * The account a link acts for: `preferred` (the account it was tapped in) when signed in, else
+ * the one on screen; with `only`, no other account than the preferred one.
+ */
+export function linkAccount(
+  state: State,
+  preferred: AccountId | null = null,
+  only = false,
+): AccountId | null {
   const signedIn = (id: AccountId | null) =>
     id !== null && state.accounts.some((a) => a.summary.id === id);
 
   if (signedIn(preferred)) return preferred;
+
+  if (only) return null;
 
   if (signedIn(state.active)) return state.active;
 
   return state.accounts[0]?.summary.id ?? null;
 }
 
-/** Where `link` goes, preferring `preferred` (the account it was tapped in). */
+/** The accounts the link's sheet offers to act for: none when there is no choice to make. */
+export function accountChoices(state: State, only: boolean): AccountSummary[] {
+  const accounts = state.accounts.map((a) => a.summary);
+
+  return only || accounts.length < 2 ? [] : accounts;
+}
+
+/**
+ * Where `link` goes, preferring `preferred` (the account it was tapped in). With `only`, a room
+ * just another account has joined is looked up for the preferred one, as any other.
+ */
 export function routeLink(
   state: State,
   link: Permalink | null,
   preferred: AccountId | null = null,
+  only = false,
 ): LinkRoute {
   if (link === null) return { type: 'invalid' };
-  const account = linkAccount(state, preferred);
+  const account = linkAccount(state, preferred, only);
+
+  if (only && account === null) return { type: 'gone' };
 
   // An alias can't be checked here: the link screen learns its room ID from the preview.
   if (link.kind === 'room' && link.id.startsWith('!')) {
     const joined = joinedAccounts(state, link.id, account)[0];
 
-    if (joined !== undefined) return joinedRoute(state, joined, link.id, false, link.event);
+    if (joined !== undefined && (!only || joined === account))
+      return joinedRoute(state, joined, link.id, false, link.event);
   }
 
   return { type: 'screen', account };

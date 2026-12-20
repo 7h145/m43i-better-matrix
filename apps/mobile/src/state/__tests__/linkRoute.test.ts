@@ -2,6 +2,7 @@ import type { RoomPreview } from '@better-matrix/matrix-native/types';
 
 import { ADA, roomSummary, spaceSummary, summary } from '../../test/fixtures';
 import {
+  accountChoices,
   joinable,
   joinedAccounts,
   joinedAfterPreview,
@@ -58,6 +59,24 @@ function preview(change: Partial<RoomPreview> = {}): RoomPreview {
 }
 
 describe('routeLink', () => {
+  it('a link for one account alone should not open a room only another one has joined', () => {
+    const link = parsePermalink(`https://matrix.to/#/${CLUB}`);
+
+    expect([routeLink(signedIn(), link, ADA), routeLink(signedIn(), link, ADA, true)]).toEqual([
+      { type: 'room', account: HOBBY, roomId: CLUB, eventId: null },
+      { type: 'screen', account: ADA },
+    ]);
+  });
+
+  it('a link for one account alone should go nowhere once that account went', () => {
+    const left = { ...signedIn(), accounts: signedIn().accounts.slice(1), active: HOBBY };
+    const links = [`https://matrix.to/#/${CLUB}`, 'matrix:r/lab:example.org', 'matrix:u/eve:x.org'];
+
+    expect(links.map((link) => routeLink(left, parsePermalink(link), ADA, true))).toEqual(
+      links.map(() => ({ type: 'gone' })),
+    );
+  });
+
   it('should call a link that names nothing in Matrix invalid', () => {
     expect(routeLink(signedIn(), parsePermalink('https://example.org'))).toEqual({
       type: 'invalid',
@@ -144,6 +163,17 @@ describe('space links', () => {
 describe('linkAccount', () => {
   it('should fall back to the account on screen when the preferred one is signed out', () => {
     expect(linkAccount(signedIn(), '@gone:example.org')).toBe(ADA);
+  });
+
+  it('should be no other account for a link kept to one that signed out', () => {
+    expect(linkAccount(signedIn(), '@gone:example.org', true)).toBeNull();
+  });
+});
+
+describe('accountChoices', () => {
+  it('should offer every account unless the link is kept to one', () => {
+    const ids = (only: boolean) => accountChoices(signedIn(), only).map((summary) => summary.id);
+    expect([ids(false), ids(true)]).toEqual([[ADA, HOBBY], []]);
   });
 });
 

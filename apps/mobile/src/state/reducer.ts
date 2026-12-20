@@ -17,6 +17,7 @@ import type {
 
 import { t } from '../i18n';
 import { initialCallView, keptAspects, reconcileView } from './callView';
+import { draftsListed } from './drafts';
 import { keepUnchanged } from './json';
 import { DEFAULT_SAFETY, hiddenEntry, withChange } from './safety';
 import { failureReason, newlyFailed } from './schedule';
@@ -43,6 +44,7 @@ export function previewKey(account: AccountId, url: string): string {
 
 export function initialState(settings: Settings = DEFAULT_SETTINGS): State {
   return {
+    switcher: 'closed',
     liveShares: {},
     accounts: [],
     active: null,
@@ -110,6 +112,7 @@ function newAccount(summary: AccountSummary): AccountData {
     saved: null,
     packs: {},
     packsMayAdd: {},
+    drafts: null,
     scheduled: null,
     edits: {},
     sidebar: EMPTY_LAYOUT,
@@ -753,6 +756,11 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
         ...a,
         pins: { ...a.pins, [event.data.room_id]: event.data.messages },
       }));
+    case 'Drafts':
+      return updateAccount(state, event.data.account, (a) => ({
+        ...a,
+        drafts: draftsListed(a.drafts, event.data.drafts),
+      }));
     case 'SavedMessages':
       return updateAccount(state, event.data.account, (a) => ({
         ...a,
@@ -981,8 +989,6 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
     case 'IntegrationTerms':
     // Answers the composer's own read (`state/actions/drafts.ts`).
     case 'DraftLoaded':
-    // The desktop's Drafts page; phones keep a composer per conversation and list no drafts yet.
-    case 'Drafts':
     case 'DirectoryFound':
     case 'DirectChat':
     case 'PublicRooms':

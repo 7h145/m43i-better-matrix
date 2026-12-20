@@ -11,6 +11,7 @@ import { type Located, locateMessage } from '../../state/actions/messages';
 import { type LinkRoute, routeLink } from '../../state/linkRoute';
 import { parsePermalink } from '../../state/permalinks';
 import { addNotice } from '../../state/reducer';
+import { account as accountOf } from '../../state/selectors';
 import type { Store } from '../../state/store';
 import { type Jump, jumps } from './jumps';
 
@@ -34,7 +35,8 @@ function appRouter(): typeof ExpoRouter {
 
 /**
  * Opens `link`, for `preferred` (the account it was tapped in) when given, from a screen on show
- * while `shown` says so.
+ * while `shown` says so. With `only`, it never opens in another account (the Search tab, which shows
+ * one account alone).
  */
 export function openPermalink(
   store: Store,
@@ -42,13 +44,16 @@ export function openPermalink(
   preferred: AccountId | null = null,
   shown?: () => boolean,
   navigation: Pick<typeof ExpoRouter, 'navigate' | 'push'> = appRouter(),
+  only = false,
 ): void {
-  const route = routeLink(store.getState(), parsePermalink(link), preferred);
+  const route = routeLink(store.getState(), parsePermalink(link), preferred, only);
 
   switch (route.type) {
     case 'invalid':
       store.update((s) => addNotice(s, t('link.invalid')));
 
+      return;
+    case 'gone':
       return;
     case 'room':
     case 'space':
@@ -58,7 +63,7 @@ export function openPermalink(
     case 'screen':
       // Where the user goes now, no earlier jump's answer takes them away.
       JUMPS.begin();
-      navigation.push(routes.link(link, route.account ?? undefined));
+      navigation.push(routes.link(link, route.account ?? undefined, only));
   }
 }
 
@@ -66,7 +71,8 @@ export function openPermalink(
  * Opens a room an account has joined, or shows a joined space as the account's scope on Home. A
  * link to a message asks the engine which timeline shows it first, so a reply in a thread opens
  * in its thread; the room's timeline when the engine can't tell. The answer opens it only while
- * this is the latest jump and the screen that asked is on show (`shown`).
+ * this is the latest jump and the screen that asked is on show (`shown`). Nothing opens once the
+ * account went.
  */
 export function openJoined(
   store: Store,
@@ -74,7 +80,10 @@ export function openJoined(
   navigation: Pick<typeof ExpoRouter, 'navigate' | 'push'> = appRouter(),
   shown?: () => boolean,
 ): void {
-  const wanted = JUMPS.begin(shown);
+  const signedIn = () => accountOf(store.getState(), route.account) !== undefined;
+
+  if (!signedIn()) return;
+  const wanted = JUMPS.begin(() => signedIn() && (shown?.() ?? true));
 
   if (store.getState().active !== route.account) setActive(store, route.account);
 

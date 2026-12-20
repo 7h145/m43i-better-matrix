@@ -2,11 +2,13 @@
 // the user typed it, formatting markers and all, and the pills in it), and taking a kept draft
 // back into a composer the user hasn't changed, so it never replaces what they did meanwhile.
 
-import type { Draft } from '@better-matrix/matrix-native/types';
+import type { Draft, KeptDraft, TimelineKey } from '@better-matrix/matrix-native/types';
 
 import { type ComposerState, EMPTY_COMPOSER } from './composer';
 import { type EditDraft, editDraft } from './format';
 import { type DraftPill, escapeHtml, livePills, pillAt, placePills } from './pills';
+import { timelineId } from './timeline';
+import type { AccountData, DraftList } from './types';
 
 /** How often a draft that keeps changing is written to the store. */
 export const KEEP_EVERY_MS = 500;
@@ -107,4 +109,72 @@ export function withKeptDraft(composer: ComposerState | undefined, draft: Draft)
   const kept = keptDraft(draft);
 
   return { ...current, draft: kept.draft, pills: kept.pills };
+}
+
+/** An account's drafts while the store reads them, keeping what a failed read left. */
+export function readingDrafts(list: DraftList | null): DraftList {
+  return { status: 'reading', kept: list?.kept ?? [], written: list?.written ?? [] };
+}
+
+/**
+ * An account's drafts after the app wrote the one of `key`: it comes first as `draft`, or goes
+ * with none.
+ */
+export function draftWritten(
+  list: DraftList,
+  key: TimelineKey,
+  draft: Draft | null,
+  now: number,
+): DraftList {
+  const id = timelineId(key);
+  const others = list.kept.filter((kept) => timelineId(kept.key) !== id);
+
+  return {
+    ...list,
+    kept: draft ? [{ key, draft, updated_ms: now }, ...others] : others,
+    written: list.status === 'listed' ? [] : [...list.written, id],
+  };
+}
+
+/** An account's drafts with the one of `key` as it was: the store failed to forget it. */
+export function draftBack(
+  list: DraftList,
+  key: TimelineKey,
+  before: KeptDraft | undefined,
+): DraftList {
+  const id = timelineId(key);
+  const others = list.kept.filter((kept) => timelineId(kept.key) !== id);
+
+  return {
+    ...list,
+    kept: before ? [...others, before].sort((a, b) => b.updated_ms - a.updated_ms) : others,
+    written: list.written.filter((written) => written !== id),
+  };
+}
+
+/**
+ * An account's drafts once the store listed `drafts`: what the app wrote meanwhile is newer. A
+ * listing nobody waits for (one an earlier sign-in asked) changes nothing.
+ */
+export function draftsListed(
+  list: DraftList | null,
+  drafts: readonly KeptDraft[],
+): DraftList | null {
+  if (list?.status !== 'reading') return list;
+  const written = new Set(list.written);
+  const meanwhile = list.kept.filter((kept) => written.has(timelineId(kept.key)));
+  const stored = drafts.filter((kept) => !written.has(timelineId(kept.key)));
+
+  return {
+    status: 'listed',
+    kept: [...meanwhile, ...stored].sort((a, b) => b.updated_ms - a.updated_ms),
+    written: [],
+  };
+}
+
+/** The drafts the Drafts page lists: those of rooms the account is still in. */
+export function listedDrafts(account: Pick<AccountData, 'drafts' | 'rooms'>): KeptDraft[] {
+  const rooms = new Set(account.rooms.map((room) => room.room_id));
+
+  return (account.drafts?.kept ?? []).filter((draft) => rooms.has(draft.key.room_id));
 }

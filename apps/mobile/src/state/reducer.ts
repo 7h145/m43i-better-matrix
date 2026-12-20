@@ -109,6 +109,8 @@ function newAccount(summary: AccountSummary): AccountData {
     widgets: {},
     widgetErrors: {},
     pins: {},
+    answering: {},
+    activity: [],
     saved: null,
     packs: {},
     packsMayAdd: {},
@@ -760,6 +762,11 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
       return updateAccount(state, event.data.account, (a) => ({
         ...a,
         drafts: draftsListed(a.drafts, event.data.drafts),
+      }));
+    case 'Activity':
+      return updateAccount(state, event.data.account, (a) => ({
+        ...a,
+        activity: event.data.entries,
       }));
     case 'SavedMessages':
       return updateAccount(state, event.data.account, (a) => ({

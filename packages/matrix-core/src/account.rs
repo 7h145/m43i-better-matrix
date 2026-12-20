@@ -115,6 +115,8 @@ pub struct Account {
     pub(crate) meeting_server: Arc<Mutex<Option<String>>>,
     /// The user's status as this session knows it (`crate::status`).
     pub(crate) status: Arc<tokio::sync::Mutex<crate::status::Known>>,
+    /// What the engine tells the account's activity feed (`crate::activity`).
+    pub(crate) activity: Arc<crate::activity::Notes>,
     /// Held while a status is saved: one save at a time, apart from the lock syncs take.
     pub(crate) status_saves: Arc<tokio::sync::Mutex<()>>,
     /// Held while a room's saved messages change: one change at a time (`crate::saved`).
@@ -165,8 +167,8 @@ pub struct Account {
     /// Held while the messages this account scheduled are read and written in its store, for a
     /// server that can't list them (`crate::scheduled`).
     pub(crate) scheduled_here: Arc<tokio::sync::Mutex<()>>,
-    /// The client's own crypto, for sends the SDK doesn't encrypt itself (`crate::scheduled`);
-    /// `None` in tests.
+    /// The client's own crypto, for sends the SDK doesn't encrypt itself (`crate::scheduled`)
+    /// and what the account keeps encrypted ([`Account::seal`]); `None` in some tests.
     pub(crate) crypto: Option<Box<Crypto>>,
 }
 
@@ -489,6 +491,10 @@ async fn base_client(
         .event_cache_store(events)
         .media_store(media)
         .crypto_store(crypto);
+    Ok(base_on(stores))
+}
+
+fn base_on(stores: matrix_sdk_base::store::StoreConfig) -> matrix_sdk_base::BaseClient {
     let mut base = matrix_sdk_base::BaseClient::new(
         stores,
         matrix_sdk_base::ThreadingSupport::Disabled,
@@ -498,7 +504,7 @@ async fn base_client(
     base.decryption_settings = matrix_sdk_base::crypto::DecryptionSettings {
         sender_device_trust_requirement: matrix_sdk_base::crypto::TrustRequirement::Untrusted,
     };
-    Ok(base)
+    base
 }
 
 impl Account {
@@ -523,6 +529,7 @@ impl Account {
             meeting_server: Arc::default(),
             status: Arc::default(),
             status_saves: Arc::default(),
+            activity: Arc::default(),
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
@@ -549,8 +556,12 @@ impl Account {
 
     #[cfg(test)]
     pub(crate) async fn for_test(homeserver: &str) -> Self {
+        let locks = matrix_sdk::cross_process_lock::CrossProcessLockConfig::SingleProcess;
+        let base = base_on(matrix_sdk_base::store::StoreConfig::new(locks.clone()));
         let client = Client::builder()
             .homeserver_url(homeserver)
+            .base_client(base.clone())
+            .cross_process_store_config(locks)
             .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_12])
             .build()
             .await
@@ -570,6 +581,7 @@ impl Account {
             meeting_server: Arc::default(),
             status: Arc::default(),
             status_saves: Arc::default(),
+            activity: Arc::default(),
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
@@ -590,8 +602,23 @@ impl Account {
             scheduling: Arc::default(),
             listing_scheduled: Arc::default(),
             scheduled_here: Arc::default(),
-            crypto: None,
+            crypto: Some(Box::new(Crypto(base))),
         }
+    }
+
+    /// What the account keeps on this device under `key` ([`Self::seal`]), if it can be read.
+    pub(crate) async fn sealed<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let machine = self.crypto.as_ref()?.0.olm_machine().await;
+        machine.as_ref()?.store().get_value(key).await.ok().flatten()
+    }
+
+    /// Keeps `value` on this device under `key`, encrypted: in the crypto store, as the state
+    /// store leaves custom values as they are. For anything that quotes messages.
+    pub(crate) async fn seal(&self, key: &str, value: &impl serde::Serialize) -> Result<(), Error> {
+        let crypto = self.crypto.as_ref().ok_or(Error::MessageUnavailable)?;
+        let machine = crypto.0.olm_machine().await;
+        let store = machine.as_ref().ok_or(Error::MessageUnavailable)?.store();
+        store.set_value(key, value).await.map_err(|e| Error::Sdk(matrix_sdk::Error::CryptoStoreError(Box::new(e))))
     }
 
     /// Signs in with a password and saves the session; a new device is named `device_name`.
@@ -734,6 +761,7 @@ impl Account {
             meeting_server: Arc::default(),
             status: Arc::default(),
             status_saves: Arc::default(),
+            activity: Arc::default(),
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),
@@ -866,9 +894,13 @@ impl Account {
     }
 
     /// Whether the call service lookup has answered: until then, no service isn't "none".
-    #[cfg(feature = "native-media")]
     pub(crate) fn rtc_looked_up(&self) -> bool {
         self.rtc.borrow().is_some()
+    }
+
+    /// Hears the call service lookup's answers.
+    pub(crate) fn rtc_answers(&self) -> tokio::sync::watch::Receiver<Option<Option<String>>> {
+        self.rtc.subscribe()
     }
 
     /// The LiveKit service the homeserver names for calls, once the lookup answers, waiting for it
@@ -882,7 +914,7 @@ impl Account {
     }
 
     /// Keeps what the call service lookup answered.
-    #[cfg(feature = "native-media")]
+    #[cfg(any(test, feature = "native-media"))]
     pub(crate) fn rtc_answered(&self, service: Option<String>) {
         self.rtc.send_replace(Some(service));
     }
@@ -1907,6 +1939,7 @@ mod tests {
             meeting_server: Arc::default(),
             status: Arc::default(),
             status_saves: Arc::default(),
+            activity: Arc::default(),
             saved_changes: Arc::default(),
             safety_changes: Arc::default(),
             safety_queue: crate::drafts::DraftQueue::default(),

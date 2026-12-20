@@ -23,8 +23,7 @@ Date: 2026-11-16
   pickers, the camera roll, audio, video, notifications, the keychain and secure browser
   sessions. Native folders are generated (`expo prebuild`) and not committed; native settings go
   in `app.json` and config plugins.
-- **Navigation:** the platform's tab bar holds Home, Direct messages, Rooms (every room the
-  account is in, latest first, as Direct messages lists direct chats) and Search. Each tab is a folder
+- **Navigation:** the platform's tab bar holds Home, Direct messages, Activity and Search. Each tab is a folder
   with its own native stack (`ui/shell/TabStack`) for its header; everything opened from a tab
   (rooms, sheets, modals) is declared on the root stack and covers the tabs.
   - _One account at a time:_ every tab, list, filter and search shows the account on screen and
@@ -41,8 +40,7 @@ Date: 2026-11-16
     picture, opening the **account menu** sheet: only the user's own (name, status message,
     status, settings, sign out). On iOS the picture is a `Stack.Toolbar.View` without the shared
     glass background; on Android the title, filter and picture are one row, since the native stack
-    lays a custom title across the whole bar and a right item lands at its start. There is no
-    notification list: the system shows notifications, and the header has no bell.
+    lays a custom title across the whole bar and a right item lands at its start.
   - _Switcher_ (`state/switcher.ts`)_:_ every account with its Home and spaces (the desktop's
     rail), how many conversations want attention in each, New space and Add account. Each platform
     uses its own form. iOS: a menu of the system's from the title (`TabTitle`, SwiftUI's `Menu`);
@@ -54,11 +52,19 @@ Date: 2026-11-16
   - _Filter:_ one button in the header with the system's menu, never a row of chips over the list
     (`ui/shell/filter.ts`): a toolbar menu on iOS, Material's menu on Android
     (`@expo/ui/community/menu`). While it filters, the button is tinted and one line above the
-    list says what shows, with Show all (`FilterLine`). Direct messages filters unread chats.
+    list says what shows, with Show all (`FilterLine`). Direct messages filters unread chats, Activity
+    one kind of entry.
+  - _Activity_ (`state/activity.ts`, `ui/activity`)_:_ the account's feed (ADR 0006) with its
+    invitations first, answered in the row. The tab's badge counts what is unseen and the
+    invitations. Looking at the tab with the app in front sees what it lists (`useSeen`), short
+    of an unseen entry the filter hides (`seenUpTo`); what was new stays marked until the user
+    leaves the tab. An entry opens its message, in its thread if it is in one. A mention in a thread
+    is listed under the replies too: answering someone there mentions them. The filter is in the tab's address, so Home's Threads tile opens it on replies.
   - _Home_ lists every conversation of its scope once (`homeSections`): those wanting attention in
     an Unread section on top, with their latest message, the rest in their own sections (a room
     in several shows in the first); there is no Recent section. Unread messages that don't want attention (a muted room's) leave a
-    room in its section. Above them, tiles open the account's Drafts page (read once with
+    room in its section. Above them, tiles open the replies in the account's threads (Activity,
+    filtered), its Drafts page (read once with
     `ListDrafts`, then kept by each write, as on the desktop) and Saved messages. Unlike the
     desktop, Home and spaces show no greeting, space summary or caught-up card: on a phone they
     took the height the rooms need.
@@ -84,14 +90,14 @@ Date: 2026-11-16
     (`ui/shell/ShellSearch.android.tsx`).
   - _Create:_ the desktop's create menu (a chat, a room where the scope allows, a space from
     Home, a section; `state/create.ts`). Android shows Material 3's floating action button menu at
-    the bottom right of Home, Direct messages and Rooms (`ui/shell/CreateFab.android.tsx`):
+    the bottom right of Home and Direct messages (`ui/shell/CreateFab.android.tsx`):
     labelled buttons above the button, which turns into a close button over a scrim. iOS has no
-    floating button: "+" is a menu in the header of Home and Rooms, and Direct messages has a
+    floating button: "+" is a menu in the header of Home, and Direct messages has a
     button for a new chat beside its filter.
   - Header buttons and menus elsewhere are `Stack.Toolbar` items; Android needs their icons as
     images, so the Material Symbol is drawn to one (`ui/shell/toolbarIcon`). Room lists are as
-    compact as the desktop's sidebar (`#` for rooms, a small avatar for direct chats); the DMs,
-    Rooms and Search tabs and Unread add the latest message once it is known (no empty line
+    compact as the desktop's sidebar (`#` for rooms, a small avatar for direct chats); the DMs
+    and Search tabs and Unread add the latest message once it is known (no empty line
     while it isn't). Rooms keep `#` there too, whatever picture they have. In a conversation, a
     phone puts the read indicator on a line under the read message, at the end of its reactions'
     line when it has some (they keep to that line and scroll under it); only a tablet keeps the

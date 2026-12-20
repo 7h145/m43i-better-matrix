@@ -220,6 +220,43 @@ see who is typing there.
   filters and whether the menu is open live in the dialog's own state (`SavedList`), so they
   go with it however it closes or is replaced, filter the listed messages locally, and start
   empty each time it opens.
+- **Activity** (`matrix_core::activity`): what concerns the user across an account's rooms, as
+  one list of `Activity`, newest first: mentions (what their push rules highlight), replies in
+  threads they started or wrote in, reactions to their messages and missed calls. Invitations
+  come with the room list (ADR 0008), which the apps put before them.
+  - _Where from:_ the SDK's event cache on this device, so encrypted rooms count once their
+    messages are readable and no server search is asked. The stored history is read through once
+    (`Follower::scan`), then only what a room's cache gained (its generic updates). A message met
+    encrypted is looked at once its key comes (the SDK's decryption reports, which also name
+    messages only the store still holds), with the edits that waited for it. A reaction or reply
+    needs the message it is about: a fresh one may ask the server for it and stores it, an older
+    one counts once the message is paged in here, with its room or its thread (`Notes::paged`).
+    For a fresh reply in a thread the user isn't known to be in, the server is asked once a run:
+    they may have written there before this device was signed in.
+  - _Words:_ a message says what its newest edit does, if its author sent it (a message asked of
+    the server tells of its edit itself); deleting the edit brings back what it said before. An edit that mentions the user is an entry of its own, at the
+    edit's time, unless its message mentioned them already.
+  - _Missed calls:_ a ring that would ring here (ADR 0009) counts two seconds after it ran out, unless the user answered or
+    declined it meanwhile on any device, or is in that call. An answer of
+    another device heard of later takes the missed call back, as does joining the call here once
+    its ring is over (the newest that rang there in the ten minutes before). What they answered is kept, since
+    declining may send nothing and a restart meets the ring again; so are the rings not over yet,
+    for the next start to file. A group call isn't missed where the homeserver offers no service
+    for them; until that is known, it waits.
+  - _Kept_ on this device: the newest 100 entries, of events up to 30 days old when met. They quote
+    decrypted messages, so they go in the crypto store (`Account::seal`), which encrypts them; the
+    state store leaves custom values as they are (ADR 0004). A
+    deleted message takes its entries along. Rooms the user left and people they ignore are left
+    out as it is reported; the apps leave out whom an ignore still being saved names (ADR 0011).
+  - _Reported_ whole (`Event::Activity`) whenever it reads differently. An entry is `unseen` while it
+    is newer than both what the user last saw of the feed and the message they read up to in its
+    room or thread (when that was sent, not when it was read); reads sent here and the receipts
+    of other sessions report it anew. The first is one time in the
+    account's data (`chat.bettermatrix.activity_seen`, `Command::SeeActivity`), so seeing it on one
+    device shows on the others. It only moves forward: writes go one after another, one that failed
+    is kept and tried again every half minute, and an earlier time another device wrote is written
+    over. That an entry was read is kept with it: the history a receipt is placed by may be
+    cleared (ADR 0011).
 - **Message layout:** a device setting (`Settings::message_layout`, `messageLayout` on phones),
   classic rows by default. Both layouts are built from the same plan and the same parts
   (`message_parts`: what a message says, then what hangs off it), so a feature added to a

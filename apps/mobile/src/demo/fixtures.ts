@@ -4,6 +4,8 @@
 
 import type { EngineEvent } from '@better-matrix/matrix-native/client';
 import type {
+  Activity,
+  ActivityKind,
   AccountId,
   Attachment,
   CallInfo,
@@ -1418,10 +1420,72 @@ export function demoIdentity(userId: string): Identity {
 }
 
 /** Everything the demo starts with: Ada's work and hobby accounts, as the engine reports them. */
+/** What concerned Ada lately, the desktop demo's: the newest two not seen yet. */
+export function demoActivity(): Activity[] {
+  const entry = (
+    id: string,
+    kind: ActivityKind,
+    [roomId, messageId]: readonly [string, string],
+    who: Person,
+    body: string,
+    minutesAgo: number,
+  ): Activity => ({
+    kind,
+    room_id: roomId,
+    event_id: `$activity-${id}`,
+    message_id: messageId,
+    thread: null,
+    person: who,
+    message: 'Text',
+    body,
+    timestamp_ms: DEMO_DAY_MS + 15 * 3_600_000 - minutesAgo * 60_000,
+    unseen: minutesAgo < 60,
+  });
+
+  const grace = person(GRACE, 'Grace Hopper');
+  const alan = person(ALAN, 'Alan Turing');
+  const inDm = [DM_GRACE, `$demo-${ADA}-0`] as const;
+  const reacted = (key: string): ActivityKind => ({ Reaction: { key } });
+
+  return [
+    entry(
+      'mention',
+      'Mention',
+      [GENERAL, `$demo-${GRACE}-6`],
+      grace,
+      'Ada, can you look at the notes?',
+      12,
+    ),
+    {
+      ...entry(
+        'thread',
+        'Thread',
+        [GENERAL, THREAD_REPLY],
+        alan,
+        'Yes, restored on a fresh Windows install.',
+        41,
+      ),
+      thread: DEMO_THREAD.root,
+    },
+    entry(
+      'reaction',
+      reacted('🎉'),
+      [GENERAL, READ_BY_SIX],
+      alan,
+      'Thanks everyone, tagging it after lunch.',
+      95,
+    ),
+    entry('call', { MissedCall: { video: true } }, inDm, grace, '', 180),
+    entry('reaction-dm', reacted('❤️'), inDm, grace, 'I’ll bring the slides on Thursday.', 1_500),
+    entry('mention-old', 'Mention', [DESIGN, SCREENSHOT], grace, '@room new icons are up', 2_900),
+  ];
+}
+
 export function seedEvents(): EngineEvent[] {
   return [
     { type: 'Restoring', data: [] },
     ...accountEvents(ADA, 'Ada Lovelace', 'example.org', 'Password', work()),
+    { type: 'Activity', data: { account: ADA, entries: demoActivity() } },
     {
       type: 'LinkPreview',
       data: {

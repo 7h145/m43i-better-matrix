@@ -952,6 +952,10 @@ pub struct AccountData {
     pub pins: HashMap<String, Vec<matrix_core::MessagePreview>>,
     /// Pin-list failures shown inline, alongside cached previews and a retry.
     pub pin_errors: HashMap<String, String>,
+    /// What concerns the user across the rooms, newest first.
+    pub activity: Vec<matrix_core::Activity>,
+    /// Home's Activity card lists every entry rather than the newest few.
+    pub all_activity: bool,
     /// The messages the user saved, most recently saved first, once listed.
     pub saved: Option<Vec<matrix_core::SavedMessage>>,
     /// Why the saved messages couldn't be listed, shown with the list and a retry.
@@ -1034,6 +1038,8 @@ impl AccountData {
             room_settings: HashMap::new(),
             pins: HashMap::new(),
             pin_errors: HashMap::new(),
+            activity: Vec::new(),
+            all_activity: false,
             saved: None,
             saved_error: None,
             drafts: super::drafts::DraftList::default(),
@@ -1297,6 +1303,14 @@ impl AccountData {
             || self.pending_safety.iter().any(|(_, change)| {
                 matches!(change, matrix_core::SafetyChange::Ignore { user_id: pending, ignored: true } if pending == user_id)
             })
+    }
+
+    /// The activity feed as Home lists it: nothing from people the user [`ignores`], whom the
+    /// engine leaves out once the ignore is saved.
+    ///
+    /// [`ignores`]: AccountData::ignores
+    pub fn shown_activity(&self) -> impl Iterator<Item = &matrix_core::Activity> {
+        self.activity.iter().filter(|entry| !self.ignores(&entry.person.id))
     }
 
     /// The room log of `room_id` as it lists: the room events of its main timeline, newest
@@ -2059,6 +2073,14 @@ impl Accounts {
         if let Some(account) = self.get_mut(id) {
             account.pin_errors.remove(&room_id);
             account.pins.insert(room_id, messages);
+        }
+    }
+
+    pub fn set_activity(&mut self, id: &AccountId, entries: Vec<matrix_core::Activity>) {
+        if let Some(account) = self.get_mut(id) {
+            account.activity = entries;
+            // The people in it are among the pictures the lists show.
+            self.revision += 1;
         }
     }
 

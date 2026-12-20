@@ -923,6 +923,14 @@ pub enum Command {
         /// Its rooms (and subspaces) to leave too.
         rooms: Vec<String>,
     },
+    /// The user saw an account's activity up to an entry: those up to it are no longer unseen, on
+    /// every session. Answered by [`Event::Activity`].
+    SeeActivity {
+        /// Whose.
+        account: AccountId,
+        /// The newest entry's time, in milliseconds since the Unix epoch.
+        up_to_ms: u64,
+    },
     /// Save how the user arranged the sidebar; it syncs to their other sessions.
     SetSidebarLayout {
         /// Whose.
@@ -1507,6 +1515,14 @@ pub enum Event {
         /// The settings.
         settings: Box<crate::RoomSettings>,
     },
+    /// What concerns the user across an account's rooms, newest first ([`crate::activity`]):
+    /// sent once an account is ready and whenever it changes, whole each time.
+    Activity {
+        /// Whose.
+        account: AccountId,
+        /// The entries.
+        entries: Vec<crate::Activity>,
+    },
     /// How the user arranged the sidebar, as saved: sent once an account is ready.
     SidebarLayout {
         /// Whose.
@@ -2055,6 +2071,8 @@ struct OpenTimeline {
     items: eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
     /// The account's reads sent this run, which thread roots' dots take in.
     reads: crate::account::SentReads,
+    /// The account's activity feed, told of a thread's older replies.
+    activity: Arc<crate::activity::Notes>,
 }
 
 type FirstPage = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<crate::TimelineEntry>, Error>> + Send>>;
@@ -2995,7 +3013,11 @@ impl State {
             #[cfg(feature = "native-media")]
             Command::StartCall { account, room_id, video } => {
                 let result = self.account(&account).map(|found| {
-                    self.end_ring(&account, &room_id);
+                    if self.end_ring(&account, &room_id).is_some() {
+                        found.activity.call_handled(&room_id);
+                    } else if room_of(&found, &room_id).is_some_and(|room| call_under_way(&room, &found.sticky)) {
+                        found.activity.joined_late(&room_id);
+                    }
                     self.start_call(found, room_id, crate::calls::Start::New { video });
                 });
                 self.sink.emit(Event::Finished { request, result: result.map_err(|e| e.to_string()) });
@@ -3004,6 +3026,9 @@ impl State {
             #[cfg(feature = "native-media")]
             Command::AnswerCall { account, room_id, video } => {
                 self.deferred.remove(&(account.clone(), room_id.clone()));
+                if let Ok(found) = self.account(&account) {
+                    found.activity.call_handled(&room_id);
+                }
                 let ring = self.end_ring(&account, &room_id).filter(|ring| ring.until() > now_ms());
                 let result = match (self.account(&account), ring) {
                     (Ok(found), Some(Ring::Rtc { .. })) => {
@@ -3018,6 +3043,7 @@ impl State {
                     // rings), but the room's call may still be under way: answering joins it.
                     (Ok(found), None) => match self.lapsed_answer(&found, &account, &room_id) {
                         LapsedAnswer::Join => {
+                            found.activity.joined_late(&room_id);
                             self.start_call(found, room_id, crate::calls::Start::Rtc { video });
                             Ok(())
                         }
@@ -3032,6 +3058,9 @@ impl State {
             #[cfg(feature = "native-media")]
             Command::DeclineCall { account, room_id } => {
                 self.deferred.remove(&(account.clone(), room_id.clone()));
+                if let Ok(found) = self.account(&account) {
+                    found.activity.call_handled(&room_id);
+                }
                 if let (Some(Ring::Direct { invite, .. }), Ok(found)) =
                     (self.end_ring(&account, &room_id), self.account(&account))
                 {
@@ -3202,7 +3231,7 @@ impl State {
                             };
                             if let Some(read) = read {
                                 let read = mark_thread_read(timeline.room(), &thread, read, receipt).await?;
-                                account.reads.note(&key.room_id, Some(thread), read);
+                                account.read(&key.room_id, Some(thread), read);
                                 // The thread is read once its receipt went; the room's catch-up is
                                 // extra, and comes again with the next thread read.
                                 let reads = account.reads.of(&key.room_id);
@@ -3215,7 +3244,7 @@ impl State {
                         } else if let Some(read) =
                             mark_timeline_read(&timeline, event_id.as_deref(), fully_read, receipt).await?
                         {
-                            account.reads.note(&key.room_id, None, read);
+                            account.read(&key.room_id, None, read);
                         }
                     } else {
                         // Nothing read: the timeline isn't open here (yet, or any more).
@@ -3231,9 +3260,10 @@ impl State {
                     .and_then(|running| running.timelines.get(&key))
                     .map(|(timeline, following)| (Arc::clone(timeline), following.catchup.clone()))
                     .ok_or_else(|| Error::TimelineClosed(key.room_id.clone()));
+                let account = self.account(&id);
                 Box::pin(async move {
                     let (timeline, catchup) = history?;
-                    load_history(timeline, catchup, crate::HISTORY_PAGE, sink, id, key).await?;
+                    load_history(timeline, catchup, crate::HISTORY_PAGE, sink, id, key, &account?.activity).await?;
                     Ok(Outcome::Done)
                 })
             }
@@ -4033,6 +4063,13 @@ impl State {
                 let account = self.account(&account);
                 Box::pin(async move {
                     account?.report(&target, &reason).await?;
+                    Ok(Outcome::Done)
+                })
+            }
+            Command::SeeActivity { account, up_to_ms } => {
+                let account = self.account(&account);
+                Box::pin(async move {
+                    account?.see_activity(up_to_ms).await?;
                     Ok(Outcome::Done)
                 })
             }
@@ -4838,6 +4875,9 @@ async fn sync_loop(
     let _members = AbortOnDrop(members);
     let _unread = AbortOnDrop(follow_notable_updates(feed.clone(), updates));
     let _widgets = AbortOnDrop(follow_widgets(account.clone(), Arc::clone(&sink)));
+    // The command line has no feed to show.
+    let _activity = sliding_sync
+        .then(|| AbortOnDrop(tokio::spawn(crate::activity::follow(account.clone(), Arc::clone(&sink))).abort_handle()));
     let (presence, presence_updates) = mpsc::unbounded_channel();
     let _presence = AbortOnDrop({
         let (account, sink) = (account.clone(), Arc::clone(&sink));
@@ -5160,6 +5200,10 @@ async fn sync_until_error(
                 && let Some(safety) = account.synced_safety().await
             {
                 sink.emit(Event::Safety { account: account.id().clone(), safety });
+                account.activity.refresh();
+            }
+            if crate::activity::changed_in(&response.account_data) {
+                account.read_activity_seen().await;
             }
             let report = |status| sink.emit(Event::Status { account: account.id().clone(), status });
             account.follow_status(&response.account_data, (!terminal).then_some(&sent), report).await;
@@ -5915,6 +5959,7 @@ async fn open_timeline(
         read_boundary,
         items,
         reads: account.reads.clone(),
+        activity: Arc::clone(&account.activity),
     })
 }
 
@@ -5946,6 +5991,7 @@ fn start_timeline(open: OpenTimeline, sink: &Arc<dyn EventSink>) -> TimelineWatc
         read_boundary,
         items,
         reads,
+        activity,
     } = open;
     let mut bootstrap = first_page
         .as_ref()
@@ -6046,7 +6092,7 @@ fn start_timeline(open: OpenTimeline, sink: &Arc<dyn EventSink>) -> TimelineWatc
         let progress = catching_up.clone();
         tokio::spawn(async move {
             if let Err(error) =
-                load_history(timeline, progress, needed, Arc::clone(&sink), id.clone(), key.clone()).await
+                load_history(timeline, progress, needed, Arc::clone(&sink), id.clone(), key.clone(), &activity).await
             {
                 sink.emit(Event::HistoryFailed { account: id, key, error: error.to_string() });
             }
@@ -6117,17 +6163,21 @@ impl<T: Clone, F: Fn(&T) -> bool> BoundaryMirror<T, F> {
 }
 
 /// Both first loads and explicit retries fill any outstanding bootstrap coverage.
-async fn load_history(
+pub(crate) async fn load_history(
     timeline: Arc<matrix_sdk_ui::timeline::Timeline>,
     mut catching_up: tokio::sync::watch::Receiver<crate::timeline_bootstrap::Progress>,
     mut count: u16,
     sink: Arc<dyn EventSink>,
     account: AccountId,
     key: TimelineKey,
+    activity: &crate::activity::Notes,
 ) -> Result<(), Error> {
     use crate::timeline_bootstrap::Progress;
     loop {
         let reached_start = timeline.paginate_backwards(count).await?;
+        if let Some(root) = &key.thread {
+            activity.paged(&key.room_id, root);
+        }
         sink.emit(Event::HistoryLoaded { account: account.clone(), key: key.clone(), reached_start });
         // The early root is a display anchor, not proof of SDK pagination coverage.
         loop {
@@ -6936,6 +6986,7 @@ mod tests {
             let _ = events.send(event);
         });
         let (timeline, account, key) = (Arc::clone(&open.timeline), open.account.clone(), open.key.clone());
+        let activity = Arc::clone(&open.activity);
         let forward = start_timeline(open, &sink);
         let mut retried = false;
         let caught_up = tokio::time::timeout(Duration::from_secs(8), async {
@@ -6943,7 +6994,7 @@ mod tests {
                 if let Event::HistoryFailed { .. } = &event {
                     assert!(fail_first_page && !retried, "unexpected page failure: {event:?}");
                     retried = true;
-                    load_history(Arc::clone(&timeline), forward.catchup.clone(), crate::HISTORY_PAGE, Arc::clone(&sink), account.clone(), key.clone()).await.expect("retry history");
+                    load_history(Arc::clone(&timeline), forward.catchup.clone(), crate::HISTORY_PAGE, Arc::clone(&sink), account.clone(), key.clone(), &activity).await.expect("retry history");
                 }
                 if let Event::TimelineChanged { diffs, .. } = event {
                     for diff in diffs {
@@ -7953,6 +8004,21 @@ mod tests {
         state.dispatch(Envelope { request: RequestId(1), command: answer });
         assert_eq!(finished(&events, RequestId(1)), Ok(()));
         assert!(state.call.as_ref().is_some_and(|call| call.is_in(account.id(), ROOM)));
+        assert_eq!(account.activity.late.lock().unwrap().len(), 1, "its missed call is taken back");
+    }
+
+    #[cfg(feature = "native-media")]
+    #[tokio::test]
+    async fn joining_a_call_under_way_should_take_its_missed_call_back_and_starting_one_should_not() {
+        let server = crate::test_server::Server::new(crate::test_server::thread_response);
+        for in_call in [true, false] {
+            let (mut state, account, events, _heard) = calling(&server, in_call).await;
+            account.rtc_answered(Some("https://livekit.example.org".into()));
+            let start = Command::StartCall { account: account.id().clone(), room_id: ROOM.into(), video: false };
+            state.dispatch(Envelope { request: RequestId(1), command: start });
+            assert_eq!(finished(&events, RequestId(1)), Ok(()));
+            assert_eq!(account.activity.late.lock().unwrap().len(), usize::from(in_call));
+        }
     }
 
     #[cfg(feature = "native-media")]

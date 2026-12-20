@@ -3122,6 +3122,54 @@ mod tests {
     }
 
     #[test]
+    fn the_activity_card_should_list_the_newest_entries_and_open_one() {
+        let mut rt = runtime(demo::seed);
+        assert!(rt.find("activity-$activity-mention").is_some() && rt.find("activity-$activity-mention-old").is_none());
+        press(&mut rt, "activity-$activity-reaction");
+        assert_eq!(rt.state.active_room_id(), Some(demo::DEMO_THREAD.0));
+    }
+
+    #[test]
+    fn the_activity_card_should_show_every_entry_when_asked() {
+        let mut rt = runtime(demo::seed);
+        press(&mut rt, "activity-show-all");
+        assert!(rt.find("activity-$activity-mention-old").is_some());
+    }
+
+    #[test]
+    fn an_unseen_entry_should_say_it_is_new() {
+        let rt = runtime(demo::seed);
+        let label = |key: &str| {
+            let found = rt.elements().into_iter().find(|element| element.key.as_deref() == Some(key));
+            found.and_then(|element| element.label).unwrap_or_default()
+        };
+        let (mention, reaction) = (label("activity-$activity-mention"), label("activity-$activity-reaction"));
+        assert!(mention.starts_with("Grace Hopper mentioned you in general, "), "{mention}");
+        assert!(mention.ends_with(", New") && !reaction.ends_with("New"), "{mention}; {reaction}");
+    }
+
+    #[test]
+    fn an_entry_should_say_all_it_shows() {
+        let rt = runtime(demo::seed);
+        let entries = &rt.state.active_account().expect("Ada").activity;
+        let entry = entries.iter().find(|entry| entry.event_id == "$activity-reaction").expect("a reaction");
+        let matrix_core::ActivityKind::Reaction { key } = &entry.kind else { panic!("a reaction") };
+        let said = format!("Alan Turing reacted to your message in general, {key}, {}, ", entry.body);
+        let row = rt.elements().into_iter().find(|row| row.key.as_deref() == Some("activity-$activity-reaction"));
+        let when = row.and_then(|row| row.label).and_then(|label| label.strip_prefix(&said).map(str::to_owned));
+        assert!(when.is_some_and(|when| !when.is_empty()), "{said}");
+    }
+
+    #[test]
+    fn the_activity_card_should_belong_to_home_alone() {
+        let mut rt = runtime(demo::seed);
+        assert!(rt.find("overview-activity").is_some());
+        rt.update(|s, _| s.select_scope(state::Scope::Space("!rust:example.org".into())));
+        frames(&mut rt, 1);
+        assert!(rt.find("overview").is_some() && rt.find("overview-activity").is_none());
+    }
+
+    #[test]
     fn the_sidebar_header_should_return_to_the_overview() {
         let mut rt = runtime(|s| {
             demo::seed(s);

@@ -6,7 +6,6 @@
   "mobile.shell.room_hint": "Maintenez appuyé pour plus d’options",
   "mobile.shell.section_empty": "Maintenez une conversation appuyée pour la déplacer ici",
   "mobile.shell.dms_empty": "Commencez une conversation avec quelqu’un pour la voir ici.",
-  "mobile.shell.rooms_empty": "Rejoignez ou créez un salon pour le voir ici.",
   "mobile.shell.move_to_section": "Déplacer vers une section",
   "mobile.shell.remove_from_section": "Retirer de la section",
   "mobile.shell.channel_messages": "Messages",
@@ -23,11 +22,16 @@
   "mobile.shell.elsewhere_unread": "un autre espace a du nouveau",
   "mobile.shell.others_unread": "Il y a du nouveau dans un autre compte",
   "mobile.shell.saved": "Enregistrés",
+  "mobile.shell.filter": "Filtrer",
   "mobile.shell.show_all": "Tout afficher",
   "mobile.shell.unread_count.one": "{{count}} non lu",
   "mobile.shell.unread_count.other": "{{count}} non lus",
   "mobile.shell.swipe_read": "Lu",
   "mobile.shell.swipe_unread": "Non lu",
   "mobile.shell.swipe_unmute": "Réactiver",
-  "mobile.shell.drafts_failed": "Impossible de lire vos brouillons."
+  "mobile.shell.drafts_failed": "Impossible de lire vos brouillons.",
+  "mobile.shell.activity_all": "Tout",
+  "mobile.shell.activity_reactions": "Réactions",
+  "mobile.shell.activity_invitations": "Invitations",
+  "mobile.shell.activity_calls": "Appels manqués"
 }

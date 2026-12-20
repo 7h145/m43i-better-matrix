@@ -12,14 +12,14 @@ export function QuickAction({
   label,
   onPress,
   danger = false,
-  active = false,
+  active,
   testID,
 }: {
   icon: IconName;
   label: string;
   onPress: () => void;
   danger?: boolean;
-  /** Whether what it opens is open. */
+  /** Whether what it opens is open, for one that opens something below it. */
   active?: boolean;
   testID: string;
 }) {
@@ -58,7 +58,8 @@ export function QuickAction({
 }
 
 const styles = StyleSheet.create({
-  action: { alignItems: 'center', gap: 6, width: 76 },
+  // Five fit beside each other on the narrowest phone.
+  action: { alignItems: 'center', gap: 6, flex: 1, maxWidth: 84, paddingHorizontal: 2 },
   circle: {
     width: 48,
     height: 48,

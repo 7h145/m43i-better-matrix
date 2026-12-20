@@ -948,7 +948,10 @@ function work(): Fixture {
       // Kai is calling: the card shows the call under way, with the way in.
       [
         { ...dm(DM_KAI, KAI, 'Kai', 1), call: { via: 'Rtc', participants: [KAI] } },
-        messages([[KAI, 'Kai', callCard(false), 0]]),
+        messages([
+          [KAI, 'Kai', callCard(false), 0],
+          [KAI, 'Kai', text('Do you have five minutes?'), 0],
+        ]),
       ],
       [
         noteToSelf(NOTES),
@@ -1084,7 +1087,12 @@ function accountEvents(
     { type: 'Keywords', data: { account: id, keywords: ['deploy', 'release'] } },
   ];
 
-  for (const [summary, list] of fixture.rooms) {
+  for (const [summary, said] of fixture.rooms) {
+    // The newest are the unread mentions, as the engine counts them.
+    const list = said.map((m, i) =>
+      i < said.length - summary.mentions ? m : { ...m, highlighted: true },
+    );
+
     const last = list[list.length - 1];
 
     if (last)

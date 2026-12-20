@@ -6972,3 +6972,45 @@ fn the_room_menu_should_scroll_to_its_last_action_in_a_short_window() {
     let [_, top, _, height] = rt.presented("room-menu-leave").unwrap().0;
     assert!(top >= y && top + height <= y + h);
 }
+
+#[test]
+fn an_unavailable_keychain_should_only_offer_retry_before_sign_in() {
+    use crate::state::SecretStorage;
+    let (retry, received) = std::sync::mpsc::channel();
+    let mut state = State::detached();
+    state.secret_storage = SecretStorage::Blocked(matrix_core::secrets::StoreProblem::Unavailable, retry);
+    let mut rt = Runtime::new(state, super::view, (720.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("homeserver").is_none());
+    assert!(rt.find("accept-plaintext").is_none());
+    assert!(received.try_recv().is_err());
+    press(&mut rt, "keychain-retry");
+    received.try_recv().unwrap();
+    assert!(rt.find("homeserver").is_none());
+}
+
+#[test]
+fn plaintext_should_warn_on_both_the_sign_in_and_chat_screens() {
+    let mut state = State::detached();
+    state.secret_storage = crate::state::SecretStorage::Plaintext;
+    let mut rt = Runtime::new(state, super::view, (720.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("plaintext-bar").is_some());
+    assert!(rt.find("homeserver").is_some());
+    rt.update(|s, _| demo::seed(s));
+    rt.frame(0.0);
+    assert!(rt.find("plaintext-bar").is_some());
+}
+
+#[test]
+fn an_interrupted_migration_should_only_offer_retry() {
+    use crate::state::SecretStorage;
+    let (answer, received) = std::sync::mpsc::channel();
+    let mut state = State::detached();
+    state.secret_storage = SecretStorage::Blocked(matrix_core::secrets::StoreProblem::Migration, answer);
+    let mut rt = Runtime::new(state, super::view, (720.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.find("accept-plaintext").is_none());
+    press(&mut rt, "keychain-retry");
+    received.try_recv().unwrap();
+}

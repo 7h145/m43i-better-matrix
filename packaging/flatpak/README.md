@@ -56,6 +56,10 @@ unlock the keyring and choose **Try again**.
 - Send and save a file, open a `matrix:` link and click a notification to return to its room.
   If your desktop has a tray, try reopening the window from it.
 
+On KDE Plasma without a system tray widget, Better Matrix may keep running after you close
+the window. Launch Better Matrix again to reopen it. To quit when you close the window, go to
+**Settings → General** and turn off **Keep running in the system tray**.
+
 To update, quit the app and install the new bundle with the same command. Flathub supplies the
 runtime, not updates to this local build. To remove the app, sign out, quit and run
 `flatpak uninstall --user chat.bettermatrix.desktop`. This leaves the app's local data in place.

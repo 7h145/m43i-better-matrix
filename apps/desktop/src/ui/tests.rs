@@ -3808,6 +3808,77 @@ fn the_source_dialog_should_show_both_the_decrypted_and_the_sent_event() {
     assert!(rt.find("source-copy").is_some());
 }
 
+fn font_settings() -> Runtime<State> {
+    let mut rt = runtime(demo::appearance);
+    rt.on_key = Some(crate::on_key);
+    rt.update(|_, tx| tx.scroll_into_view_in("settings-body", "select-monospace-font".to_owned()));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt
+}
+
+#[test]
+fn searching_the_interface_fonts_should_apply_the_first_match_on_enter() {
+    let mut rt = font_settings();
+    press(&mut rt, "select-interface-font");
+    assert_eq!(focused_key(&rt).as_deref(), Some("font-search"));
+    rt.paste("sERIF");
+    rt.frame(0.0);
+    assert!(rt.find("font-family-DejaVu Sans").is_none());
+    key_press(&mut rt, rune::Key::Enter);
+    assert!(rt.state.popover.is_none());
+    assert_eq!(rt.font_families(), ("\"DejaVu Serif\", Inter", "ui-monospace"));
+}
+
+#[test]
+fn the_arrow_keys_should_choose_a_font_from_the_filtered_list() {
+    let mut rt = font_settings();
+    press(&mut rt, "select-interface-font");
+    rt.paste("sans");
+    rt.frame(0.0);
+    key_press(&mut rt, rune::Key::Down);
+    key_press(&mut rt, rune::Key::Down);
+    key_press(&mut rt, rune::Key::Enter);
+    assert_eq!(rt.state.settings.interface_font.as_deref(), Some("DejaVu Sans Mono"));
+}
+
+#[test]
+fn the_monospace_font_picker_should_only_offer_fixed_width_families() {
+    let mut rt = font_settings();
+    press(&mut rt, "select-monospace-font");
+    assert!(rt.find("font-family-DejaVu Sans").is_none());
+    press(&mut rt, "font-family-DejaVu Sans Mono");
+    assert_eq!(rt.font_families(), ("Inter", "\"DejaVu Sans Mono\", ui-monospace"));
+}
+
+#[test]
+fn resetting_one_font_should_leave_the_other_alone() {
+    let mut rt = font_settings();
+    press(&mut rt, "select-interface-font");
+    press(&mut rt, "font-family-DejaVu Serif");
+    press(&mut rt, "select-monospace-font");
+    press(&mut rt, "font-family-DejaVu Sans Mono");
+    press(&mut rt, "select-interface-font");
+    press(&mut rt, "font-default");
+    assert_eq!(rt.font_families(), ("Inter", "\"DejaVu Sans Mono\", ui-monospace"));
+}
+
+#[test]
+fn escape_should_discard_a_font_search_without_closing_settings() {
+    let mut rt = font_settings();
+    press(&mut rt, "select-interface-font");
+    rt.paste("nothing matches");
+    rt.frame(0.0);
+    key_press(&mut rt, rune::Key::Enter);
+    assert!(rt.state.popover.is_some());
+    key_press(&mut rt, rune::Key::Escape);
+    assert!(rt.state.popover.is_none());
+    press(&mut rt, "select-monospace-font");
+    assert!(rt.state.font_search.text.is_empty());
+    assert!(rt.find("font-family-DejaVu Sans Mono").is_some());
+}
+
 #[test]
 fn choosing_chat_bubbles_in_the_appearance_settings_should_lay_messages_out_in_bubbles() {
     let mut rt = runtime(|s| {

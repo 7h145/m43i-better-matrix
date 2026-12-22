@@ -251,8 +251,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-settings-appearance", |s| {
                 demo::seed(s);
-                s.open_settings();
-                s.show_settings_section(SettingsSection::Appearance);
+                demo::appearance(s);
             }),
             ("demo-themes", |s| {
                 demo::seed(s);
@@ -1086,8 +1085,7 @@ fn spec() -> AppSpec<State> {
             }),
             ("demo-link-person", demo::link_person),
         ],
-        // Inter for text; the system's monospace font for code, recovery keys and the sign-in backdrop.
-        families: ("Inter", "ui-monospace"),
+        families: state::Settings::DEFAULT_FONTS,
         setup: Some(|s, waker| {
             s.gifs.attach(waker.clone());
             s.media.attach(waker);
@@ -1128,6 +1126,12 @@ fn room_window(key: String, title: String) -> rune::SharedWindowSpec<State> {
 /// the shared state for its turns, and out after. The tray settles at the end of every turn.
 fn main_window() -> App<State> {
     let app = App::new(spec());
+    // AppSpec takes static defaults. Apply the saved names once the state exists.
+    app.handle().update(|s, tx| {
+        if s.settings.interface_font.is_some() || s.settings.monospace_font.is_some() {
+            s.settings.apply_fonts(tx);
+        }
+    });
     #[cfg(target_os = "macos")]
     let app = app.titlebar(rune::Titlebar::new(ui::TOP_BAR_HEIGHT));
     app.turn_scope_with_key(State::enter_window, |s, key| {
@@ -2881,6 +2885,19 @@ mod tests {
         assert!(rt.find("keyword-new-@ada:example.org").is_some());
         press(&mut rt, "keyword-remove-@ada:example.org-deploy");
         assert!(rt.find("keyword-@ada:example.org-deploy").is_none());
+    }
+
+    #[test]
+    fn saved_font_names_should_start_as_literal_families_with_their_defaults_behind_them() {
+        let app = main_window().init(|| {
+            let mut s = State::detached();
+            s.settings.interface_font = Some(r#"Missing "Text", Book"#.into());
+            s.settings.monospace_font = Some(r"Missing\Mono".into());
+            s
+        });
+        let mut rt = app.headless_runtime((1200.0, 760.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.font_families(), (r#""Missing \"Text\", Book", Inter"#, r#""Missing\\Mono", ui-monospace"#));
     }
 
     #[test]

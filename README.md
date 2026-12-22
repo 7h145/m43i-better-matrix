@@ -202,6 +202,8 @@ bun run build          # debug build; build:release for release
 bun run install:linux  # install a release build for this user (Linux)
 ```
 
+On Linux you can also [build and try a local Flatpak bundle](packaging/flatpak/README.md).
+
 The first build downloads a prebuilt libwebrtc for calls. To see the engine's logs, set `RUST_LOG`
 (`RUST_LOG=matrix_core=debug,livekit=info cargo run -p better-matrix-desktop`).
 

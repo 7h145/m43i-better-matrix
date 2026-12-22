@@ -87,6 +87,11 @@ Date: 2026-11-14
   - Linux releases include separate x86_64 and aarch64 `bm` archives. Build the CLI in a
     separate Cargo invocation so it uses the engine without the desktop media features
     ([0013](0013-command-line.md)); releases build it in jobs of its own, beside the desktop's.
+  - [Local Flatpak bundles](../../packaging/flatpak/README.md) reuse the Linux desktop build and
+    launcher. GNOME Platform 51 supplies GTK 3 and WebKitGTK 4.1 rather than requiring them on
+    the host. Packaging uses Flatpak directly, without rebuilding in an SDK. Keep the window's
+    app ID (`chat.bettermatrix.desktop`) so the launcher matches it. The camera opens V4L2
+    devices directly, so webcam calls need access to all devices, not just the GPU.
   - Windows builds embed the installer artwork (`packaging/icons/better-matrix.ico`) in
     `better-matrix.exe` as icon resource 1; `rune::set_app_icon_resource` gives every window
     that icon for its caption, the taskbar and Alt+Tab, at the size it shows.

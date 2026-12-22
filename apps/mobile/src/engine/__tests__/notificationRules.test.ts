@@ -17,7 +17,9 @@ import {
   replyOf,
   replyTargetOf,
   ringingOfPush,
+  shouldAnnounce,
   shouldPresent,
+  spokenMessage,
   SyncAlerts,
   tapRoute,
   targetOf,
@@ -55,6 +57,32 @@ describe('shouldPresent', () => {
 
   it('a notification should show while the app is in the background', () => {
     expect(shouldPresent(false, true)).toBe(true);
+  });
+});
+
+describe('shouldAnnounce', () => {
+  const live = new SyncAlerts(false, 1_000);
+  const signedIn = apply(initialState(), { type: 'AccountAdded', data: summary(ADA) }).accounts[0];
+
+  it('a message on screen should be read out', () => {
+    expect(shouldAnnounce(notification(), signedIn, true, live)).toBe(true);
+  });
+
+  it('a message whose timeline is not on screen should not be read out', () => {
+    expect(shouldAnnounce(notification(), signedIn, false, live)).toBe(false);
+  });
+
+  it('what arrived while the app was away should not be read out', () => {
+    expect(shouldAnnounce(notification({ sent_ms: 999 }), signedIn, true, live)).toBe(false);
+  });
+
+  it('a message from someone whose ignore is being saved should not be read out', () => {
+    const ignoring = signedIn && {
+      ...signedIn,
+      safety: { ...signedIn.safety, ignored: ['@grace:example.org'] },
+    };
+
+    expect(shouldAnnounce(notification(), ignoring, true, live)).toBe(false);
   });
 });
 
@@ -533,5 +561,15 @@ describe('genericIn', () => {
   it("a reply's Not sent notification should stay, its words the only copy", () => {
     const notSent = { identifier: 'n', data: { account: ADA, roomId: '!r', eventId: '' } };
     expect(genericIn([notSent], [`${ADA}|!r`])).toEqual([]);
+  });
+});
+
+describe('spokenMessage', () => {
+  it('a message arriving on screen should be said with its sender', () => {
+    expect(spokenMessage(notification())).toBe('Grace: hi');
+  });
+
+  it('a picture without a caption should be said as one', () => {
+    expect(spokenMessage(notification({ kind: 'Image', body: '' }))).toBe('Grace sent an image');
   });
 });

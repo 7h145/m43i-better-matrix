@@ -25,11 +25,12 @@ import type {
 import { type NotificationAction, SystemNotifications } from '../../modules/system-notifications';
 import { t } from '../i18n';
 import { routes } from '../routes';
+import { announce } from '../ui/a11y';
 import { AVATAR_SIZE } from '../ui/media';
-import { roomOnScreen } from '../state/focus';
+import { roomOnScreen, timelineOnScreen } from '../state/focus';
 import type { NameFormat } from '../state/names';
 import type { Settings } from '../state/settings';
-import { mediaUri } from '../state/selectors';
+import { account as accountOf, mediaUri } from '../state/selectors';
 import type { Store } from '../state/store';
 import { act } from './notificationActions';
 import {
@@ -53,7 +54,9 @@ import {
   ringId,
   ringingOf,
   ringingOfPush,
+  shouldAnnounce,
   shouldPresent,
+  spokenMessage,
   SyncAlerts,
   type NotificationTarget,
   tapRoute,
@@ -590,8 +593,16 @@ export function installNotifications(store: Store): void {
     } else if (event.type === 'Notification') {
       const n = event.data;
 
-      if (!shouldPresent(AppState.currentState === 'active', roomOnScreen(n.account, n.room_id)))
+      if (!shouldPresent(AppState.currentState === 'active', roomOnScreen(n.account, n.room_id))) {
+        const onScreen = timelineOnScreen(n.account, { room_id: n.room_id, thread: n.thread_root });
+        const data = accountOf(store.getState(), n.account);
+
+        if (shouldAnnounce(n, data, onScreen, syncAlerts) && notified.mark(n.account, n.event_id))
+          announce(spokenMessage(n, nameFormat()));
+
         return;
+      }
+
       const pushed = n.account in store.getState().pushers;
 
       if (leftToPush(Platform.OS === 'ios', AppState.currentState === 'active', pushed)) return;

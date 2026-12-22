@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use matrix_core::{
-    AccountId, Command, IncomingCall, Location, MediaRef, Message, MessageContent, Notification, NotificationKind,
-    RequestId, TimelineKey,
+    AccountId, Command, DecryptionFailure, IncomingCall, Location, MediaRef, Message, MessageContent, Notification,
+    NotificationKind, RequestId, TimelineKey,
 };
-use rune::Tx;
+use rune::{LiveRegion, Tx};
 
 use super::accounts::attention_count;
 use super::{AVATAR_SIZE, Composer, DesktopNotifications, Purpose, State};
@@ -94,11 +94,19 @@ fn media_text_by(kind: NotificationKind, several: bool, sender: &str) -> String 
 }
 
 /// What a message says where a list previews it: media by its kind, as its notification does,
-/// unless a place has a name; everything else its plain text.
+/// unless a place has a name; one without words of its own why that is; everything else its plain
+/// text.
 pub(crate) fn preview_text(message: &Message) -> Cow<'_, str> {
     match &message.content {
         MessageContent::Call(card) => Cow::Borrowed(super::call_title(card)),
         MessageContent::Location(Location { description: Some(name), .. }) => Cow::Borrowed(name),
+        MessageContent::Redacted => Cow::Borrowed(t!("message.deleted")),
+        MessageContent::Undecryptable(reason) => Cow::Borrowed(match reason {
+            DecryptionFailure::NotMember => t!("message.not_member"),
+            DecryptionFailure::KeyNotShared => t!("message.key_not_shared"),
+            DecryptionFailure::UnverifiedSession => t!("message.verify_session"),
+            DecryptionFailure::Unknown => t!("message.undecryptable"),
+        }),
         content => match NotificationKind::of(content).0 {
             kind if kind.is_media() => Cow::Borrowed(media_text(kind, message.several)),
             _ => content.plain(),
@@ -129,6 +137,9 @@ fn message_line(kind: NotificationKind, one_to_one: bool, sender: &str, body: &s
 pub(super) fn message_toast_id(account: &AccountId, room_id: &str) -> String {
     format!("message-{account}-{room_id}")
 }
+
+/// How long after it was sent a message is still announced as it arrives.
+const ANNOUNCED_WITHIN_MS: u64 = 60_000;
 
 /// What each conversation's notification shows: its newest messages since the user last read or
 /// looked at it, up to [`Conversations::SHOWN`].
@@ -342,6 +353,7 @@ impl State {
     /// notification, which shows the messages unseen there and posts once a burst of them (a
     /// laptop waking to a backlog) is over, rather than one popping up after another.
     pub(super) fn notify_message(&mut self, notification: Notification, tx: &mut Tx) {
+        self.announce_message(&notification, tx);
         let (account, room_id) = (notification.account, notification.room_id);
         if !self.should_notify(&room_id) {
             self.conversation_seen(&account, &room_id);
@@ -364,6 +376,28 @@ impl State {
         }
         if let Some((toast, avatar)) = self.conversation_toast(&account, &room_id) {
             self.post_toast(toast, avatar.map(|media| (account, media)), HeldToasts::BURST, tx);
+        }
+    }
+
+    /// Tells a screen reader of a message that arrived in a conversation a window in front shows:
+    /// the words stand on screen, where only sighted people notice them. Another account in the
+    /// room hears the same message, so only the one it is open through says it. Not said: what
+    /// ignored people send, and a backlog (a laptop waking), which would be read out for minutes.
+    fn announce_message(&self, notification: &Notification, tx: &mut Tx) {
+        let timeline = match &notification.thread_root {
+            Some(root) => TimelineKey::thread(&notification.room_id, root),
+            None => TimelineKey::room(&notification.room_id),
+        };
+        let ignored =
+            self.accounts.get(&notification.account).is_some_and(|data| data.ignores(&notification.sender_id));
+        // Without a time it is taken for new, as it was just heard of.
+        let fresh =
+            notification.sent_ms == 0 || super::now_ms().saturating_sub(notification.sent_ms) < ANNOUNCED_WITHIN_MS;
+        let covered = timeline.thread.is_none() && self.call_hides_chat(&notification.account, &notification.room_id);
+        if fresh && !ignored && !covered && self.focused_on(&notification.account, &timeline) {
+            let sender = self.settings.person_name(&notification.sender_name);
+            // Never one to one: the conversation may have been left meanwhile, so it says by whom.
+            tx.announce(message_line(notification.kind, false, &sender, &notification.body), LiveRegion::Polite);
         }
     }
 
@@ -678,12 +712,7 @@ impl State {
         if !opened {
             return;
         }
-        // The call's stage, chat hidden, would hide its room's composer.
-        if self
-            .call
-            .as_ref()
-            .is_some_and(|call| !call.chat && call.info.account == *account && call.info.room_id == room_id)
-        {
+        if self.call_hides_chat(account, room_id) {
             self.toggle_call_chat();
         }
         let target = match thread {

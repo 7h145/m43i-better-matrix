@@ -14,13 +14,16 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../../i18n';
 import { messageText } from '../../state/lists';
-import { cardLink, isLocal, marksMention, prepare } from '../../state/messages';
+import { answerable, cardLink, isLocal, marksMention, prepare } from '../../state/messages';
 import { routes } from '../../routes';
-import { useStore } from '../../state/react';
+import { startReply } from '../../state/composer';
+import { useAppStore, useStore } from '../../state/react';
+import { holdsControls, messageHeading, messageSpoken } from '../../state/spoken';
 import { account as accountOf, largeEmoji } from '../../state/selectors';
 import { Icon } from '../icons';
 import { clockTime } from '../../state/timelineText';
-import { font, identityColor } from '../../theme/palette';
+import { font, nameColor } from '../../theme/palette';
+import { control, noControl } from '../a11y';
 import { Avatar } from '../Avatar';
 import { InBubble, usePalette } from '../theme';
 import { AttachmentView } from './Attachments';
@@ -44,23 +47,95 @@ export const AVATAR = 36;
 /** The least height of a message's sender column, its screen readers' control on every row. */
 export const GUTTER_MIN = 20;
 
-/** What a screen reader can do with a message: open its actions, by activating or long-pressing. */
-const ROW_ACTIONS = [{ name: 'activate' }, { name: 'longpress' }];
-
 /**
- * The screen-reader control that opens a message's actions, on a view that holds no other
- * control (a classic row's sender column, a bubble's time): the row itself is none (ADR 0011).
+ * A message as screen readers meet it. One whose words hold nothing to press is a single control
+ * (`whole`, on the view around them) that says all of it, so a swipe goes from message to
+ * message. Else (a link, a mention, a file, its thread in its bubble) its parts stay reachable on their own, and a view
+ * that holds no other control stands for the message (`beside`: a classic row's sender column, a
+ * bubble's time): the row itself is none (ADR 0011). Either opens the message's actions, and
+ * offers the common ones itself.
  */
-function actionsControl(message: Message, sender: string, open: (message: Message) => void) {
-  return {
-    accessible: true,
-    accessibilityRole: 'button' as const,
-    accessibilityLabel: `${sender}, ${clockTime(message.timestamp_ms)}`,
-    accessibilityHint: t('actions.more'),
-    accessibilityActions: ROW_ACTIONS,
-    onAccessibilityAction: () => open(message),
-    onAccessibilityTap: () => open(message),
+function useSpokenMessage(
+  message: Message,
+  sender: string,
+  shown: ReturnType<typeof useShown>,
+  holdsThread = false,
+) {
+  const store = useAppStore();
+  const { account, timelineKey, thread, openActions, scrollTo } = useTimelineContext();
+  const quoted = usePersonName(message.reply_to?.sender_name ?? '');
+
+  const speaker = {
+    sender,
+    service: useService(message.sender_id),
+    quoted,
+    account,
+    pinned: usePinned(message.event_id),
   };
+
+  const answers = answerable(message);
+  const answered = message.reply_to?.event_id;
+
+  const actions = {
+    ...(answers
+      ? {
+          reply: {
+            label: t('actions.reply'),
+            run: () => startReply(store, account, timelineKey, message),
+          },
+          react: {
+            label: t('actions.react'),
+            run: () =>
+              router.push(
+                routes.emoji(
+                  account,
+                  timelineKey.room_id,
+                  thread ? { eventId: message.event_id, thread } : { eventId: message.event_id },
+                ),
+              ),
+          },
+        }
+      : null),
+    ...(answers && thread === null
+      ? {
+          thread: {
+            label: t('actions.thread'),
+            run: () => router.push(routes.thread(account, timelineKey.room_id, message.event_id)),
+          },
+        }
+      : null),
+    ...(answered
+      ? {
+          quoted: {
+            label: t('mobile.conversation.go_to_quoted'),
+            run: () => scrollTo(answered),
+          },
+        }
+      : null),
+    ...(message.edited && !isLocal(message)
+      ? {
+          history: {
+            label: t('mobile.conversation.edit_history'),
+            run: () =>
+              router.push(routes.editHistory(account, timelineKey.room_id, message.event_id)),
+          },
+        }
+      : null),
+    longpress: { label: t('actions.more'), run: () => openActions(message) },
+  };
+
+  const props = {
+    ...control('button', () => openActions(message), actions),
+    accessibilityHint: t('actions.more'),
+  };
+
+  return !holdsThread &&
+    shown.gif === null &&
+    shown.link === null &&
+    BUBBLED.has(message.content.type) &&
+    !holdsControls(prepare(message, sender).blocks ?? [])
+    ? { whole: { ...props, accessibilityLabel: messageSpoken(message, speaker) }, beside: null }
+    : { whole: null, beside: { ...props, accessibilityLabel: messageHeading(message, speaker) } };
 }
 
 /** The most of the row a bubble of words takes. */
@@ -101,6 +176,7 @@ function ClassicRow({ message, continues, latestCall, highlighted }: MessageRowP
   const pinned = usePinned(message.event_id);
   const sender = usePersonName(message.sender_name);
   const shown = useShown(message);
+  const { whole, beside } = useSpokenMessage(message, sender, shown);
 
   const statusLine =
     message.edited || message.pending ? (
@@ -109,7 +185,7 @@ function ClassicRow({ message, continues, latestCall, highlighted }: MessageRowP
 
   return (
     // The row is no control of its own for screen readers, so the links, Show and other controls
-    // in it stay reachable; its sender's column (below) opens the message's actions instead.
+    // in it stay reachable (`useSpokenMessage`).
     <Pressable
       onLongPress={() => openActions(message)}
       delayLongPress={350}
@@ -141,7 +217,7 @@ function ClassicRow({ message, continues, latestCall, highlighted }: MessageRowP
         highlighted ? { backgroundColor: `${palette.accent}26` } : null,
       ]}
     >
-      <View style={styles.gutter} {...actionsControl(message, sender, openActions)}>
+      <View style={styles.gutter} {...(beside ?? noControl)}>
         {continues ? null : (
           <Avatar
             account={account}
@@ -153,30 +229,39 @@ function ClassicRow({ message, continues, latestCall, highlighted }: MessageRowP
         )}
       </View>
       <View style={styles.content}>
-        {pinned ? (
-          <View style={[styles.meta, { gap: 4 }]}>
-            <Icon name="pin" size={12} color={palette.accent} />
-            <Text style={[font.meta, { color: palette.accent }]}>{t('message.pinned')}</Text>
-          </View>
-        ) : null}
-        {continues ? null : (
-          <View style={styles.meta}>
-            <Text
-              style={[font.bodyStrong, styles.name, { color: identityColor(message.sender_id) }]}
-              numberOfLines={1}
-            >
-              {sender}
-            </Text>
-            <ServiceLabel sender={message.sender_id} />
-            <Text style={[font.meta, { color: palette.textMuted }]}>
-              {clockTime(message.timestamp_ms)}
-            </Text>
-            {statusLine}
-          </View>
-        )}
-        <Said message={message} latestCall={latestCall} shown={shown} />
+        <View style={styles.said} {...(whole ?? noControl)}>
+          {pinned ? (
+            <View aria-hidden style={[styles.meta, { gap: 4 }]}>
+              <Icon name="pin" size={12} color={palette.accent} />
+              <Text style={[font.meta, { color: palette.accentText }]}>{t('message.pinned')}</Text>
+            </View>
+          ) : null}
+          {continues ? null : (
+            <View style={styles.meta}>
+              <Text
+                style={[
+                  font.bodyStrong,
+                  styles.name,
+                  { color: nameColor(message.sender_id, palette) },
+                ]}
+                numberOfLines={1}
+              >
+                {sender}
+              </Text>
+              <ServiceLabel sender={message.sender_id} />
+              <Text style={[font.meta, { color: palette.textMuted }]}>
+                {clockTime(message.timestamp_ms)}
+              </Text>
+              {statusLine}
+            </View>
+          )}
+          <Said message={message} latestCall={latestCall} shown={shown} asOne={whole !== null} />
+        </View>
         <Hanging message={message} />
-        {continues ? statusLine : null}
+        {continues && statusLine ? (
+          // Said and offered by the message where it is one control.
+          <View aria-hidden={whole !== null}>{statusLine}</View>
+        ) : null}
         <ReadLine message={message} />
       </View>
       <ReadersCell message={message} />
@@ -214,10 +299,13 @@ function Said({
   message,
   latestCall,
   shown: { gif, link, large },
+  asOne,
 }: {
   message: Message;
   latestCall: boolean;
   shown: ReturnType<typeof useShown>;
+  /** Whether a screen reader meets the message as one control, which offers the quoted one. */
+  asOne: boolean;
 }) {
   const palette = usePalette();
 
@@ -232,7 +320,7 @@ function Said({
 
   return (
     <>
-      {message.reply_to ? <QuoteBlock quote={message.reply_to} /> : null}
+      {message.reply_to ? <QuoteBlock quote={message.reply_to} reachable={!asOne} /> : null}
       {message.content.type === 'Notice' ? (
         <View style={[styles.noticeBody, { borderLeftColor: palette.textMuted }]}>{body}</View>
       ) : (
@@ -358,6 +446,7 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
   const bubbled = shown.gif === null && !bare && BUBBLED.has(message.content.type);
   // A bubble holds its thread's link at its foot; media and cards keep it below them.
   const threadInBubble = bubbled && message.thread !== null && inThread === null;
+  const { whole, beside } = useSpokenMessage(message, sender, shown, threadInBubble);
   // What a bubble leaves its words, for what sizes itself to them (a link's card): a share of
   // its column, which the user's own rows widen by the picture's gutter they leave out.
   const contentWidth = useContentWidth();
@@ -365,10 +454,12 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
   const bubbleWidth = Math.floor(column * BUBBLE_SHARE) - 2 * BUBBLE_PAD_X;
 
   // What the message says: in a bubble, its muted words take the bubble's shade.
-  const said = <Said message={message} latestCall={latestCall} shown={shown} />;
+  const said = (
+    <Said message={message} latestCall={latestCall} shown={shown} asOne={whole !== null} />
+  );
 
   return (
-    // As a classic row: no control of its own for screen readers; its time opens the actions.
+    // As a classic row: no control of its own for screen readers.
     <Pressable
       onLongPress={() => openActions(message)}
       delayLongPress={350}
@@ -399,13 +490,14 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
       <MessageSideContext.Provider value={own ? 'flex-end' : 'flex-start'}>
         <View style={[styles.bubbleColumn, { alignItems: own ? 'flex-end' : 'flex-start' }]}>
           {pinned ? (
-            <View style={[styles.meta, { gap: 4 }]}>
+            <View aria-hidden style={[styles.meta, { gap: 4 }]}>
               <Icon name="pin" size={12} color={palette.accent} />
-              <Text style={[font.meta, { color: palette.accent }]}>{t('message.pinned')}</Text>
+              <Text style={[font.meta, { color: palette.accentText }]}>{t('message.pinned')}</Text>
             </View>
           ) : null}
           <View
             testID={`bubble-${message.event_id}`}
+            {...(whole ?? noControl)}
             style={[
               styles.bubble,
               bubbled
@@ -426,7 +518,11 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
             {named ? (
               <View style={styles.meta}>
                 <Text
-                  style={[font.section, styles.name, { color: identityColor(message.sender_id) }]}
+                  style={[
+                    font.section,
+                    styles.name,
+                    { color: nameColor(message.sender_id, palette) },
+                  ]}
                   numberOfLines={1}
                 >
                   {sender}
@@ -444,10 +540,7 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
               said
             )}
             {/* A view, not the text, carries the control: iOS doesn't activate a text's. */}
-            <View
-              style={bubbled ? styles.time : null}
-              {...actionsControl(message, sender, openActions)}
-            >
+            <View style={bubbled ? styles.time : null} {...(beside ?? noControl)}>
               <StatusLine
                 message={message}
                 color={bubbled ? palette.bubbleMeta : palette.textMuted}
@@ -469,16 +562,23 @@ function BubbleRow({ message, continues, latestCall, highlighted }: MessageRowPr
   );
 }
 
-function ServiceLabel({ sender }: { sender: string }) {
+/** Whether `sender` is the account of a service that posts to the timeline's room. */
+function useService(sender: string): boolean {
   const { account, timelineKey } = useTimelineContext();
+
+  return useStore(
+    (s) => accountOf(s, account)?.widgets[timelineKey.room_id]?.services?.includes(sender) ?? false,
+  );
+}
+
+/** Says so beside the sender's name; a screen reader hears it from the message. */
+function ServiceLabel({ sender }: { sender: string }) {
   const palette = usePalette();
 
-  const service = useStore((s) =>
-    accountOf(s, account)?.widgets[timelineKey.room_id]?.services?.includes(sender),
-  );
-
-  return service ? (
-    <Text style={[font.meta, { color: palette.textMuted }]}>{t('widgets.service')}</Text>
+  return useService(sender) ? (
+    <Text aria-hidden style={[font.meta, { color: palette.textMuted }]}>
+      {t('widgets.service')}
+    </Text>
   ) : null;
 }
 
@@ -538,6 +638,7 @@ const styles = StyleSheet.create({
   // Stretched to the row, so a following message's empty column still has bounds to focus.
   gutter: { width: AVATAR, alignSelf: 'stretch', minHeight: GUTTER_MIN },
   content: { flex: 1, minWidth: 0, gap: 2 },
+  said: { gap: 2 },
   bubbleColumn: { flex: 1, minWidth: 0, gap: 4 },
   bubble: { minWidth: 0, gap: 4 },
   filled: {

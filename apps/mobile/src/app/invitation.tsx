@@ -15,7 +15,7 @@ import { ignoreInviter } from '../state/actions/safety';
 import { useAppStore, useStore } from '../state/react';
 import { font } from '../theme/palette';
 import { Avatar } from '../ui/Avatar';
-import { Button, Divider, ListRow, ListSection } from '../ui/components';
+import { Button, Divider, ListRow, ListSection, Problem } from '../ui/components';
 import { openJoined } from '../ui/links/open';
 import { usePalette } from '../ui/theme';
 import { useShown } from '../ui/useShown';
@@ -98,6 +98,7 @@ export default function InvitationScreen() {
           size={64}
         />
         <Text
+          accessibilityRole="header"
           style={[font.title, styles.center, { color: palette.text, fontSize: 24 }]}
           numberOfLines={2}
         >
@@ -117,9 +118,7 @@ export default function InvitationScreen() {
       <Text style={[font.meta, styles.center, { color: palette.textMuted }]}>
         {t('invitations.account', { account })}
       </Text>
-      {error ? (
-        <Text style={[font.meta, styles.center, { color: palette.danger }]}>{error}</Text>
-      ) : null}
+      <Problem text={error} small style={styles.center} />
       <View style={styles.buttons}>
         <View style={styles.button}>
           <Button

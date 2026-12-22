@@ -6,21 +6,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use matrix_core::{
-    AccountId, Attachment, AttachmentKind, CallCard, DecryptionFailure, HistoryVisibility, Message, MessageContent,
-    Person, Quote, RoomChange, RoomEvent, RoomSummary, ThreadSummary, TimelineKey,
+    AccountId, Attachment, AttachmentKind, CallCard, HistoryVisibility, Message, MessageContent, Person, Quote,
+    RoomChange, RoomEvent, RoomSummary, ThreadSummary, TimelineKey,
 };
 use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, icon, row, row as row_el, text};
 
 use super::components::{
-    ButtonKind, PRESENCE_OVERHANG, button, clock_time, local_ms, media_avatar, presence_text, with_presence,
+    ButtonKind, PRESENCE_OVERHANG, button, clock_time, described, heading, local_ms, media_avatar, opens_menu,
+    presence_text, with_presence,
 };
 use super::icons;
 use super::room::{display_name, inline_name};
-use super::theme::{Palette, font};
+use super::theme::{ACCENT_TINT, Palette, font};
 use crate::i18n::{I18N, t, tf, tp};
 use crate::state::{
     AccountData, AudioClip, ComposerTarget, EmojiFor, EntryView, GifCache, LinkPreviews, MediaCache, MessageLayout,
     MessagePeople, PlaybackSpeed, Popover, RichText, RoomTimeline, Scrub, State, TimelineItem, audio_supported,
+    composer_field,
 };
 use matrix_core::links::LinkPreview;
 
@@ -80,6 +82,8 @@ pub struct Context<'a> {
     pub settings: &'a crate::state::Settings,
     /// The code block whose copy button says it copied.
     pub copied_code: Option<&'a str>,
+    /// The key of the message row the keyboard stepped into ([`State::stepped_into`]).
+    pub stepped_into: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
@@ -112,6 +116,7 @@ impl<'a> Context<'a> {
             layout: s.settings.message_layout,
             settings: &s.settings,
             copied_code: s.copied_code(),
+            stepped_into: s.stepped_into.as_deref(),
         }
     }
 
@@ -193,7 +198,8 @@ fn room_event_line(key: &str, run: &[&RoomEvent], cx: &Context<'_>, p: &Palette)
                 .fill(p.surface)
                 .border(1.5, p.bg)
                 .center()
-                .child(text("+").font(font::META).color(p.text_muted)),
+                .child(text("+").font(font::META).color(p.text_muted))
+                .a11y_hidden(),
         );
     }
     let muted = |s: String| text(s).font(font::META).color(p.text_muted);
@@ -309,6 +315,15 @@ fn row_key(key: &TimelineKey, entry_id: &str) -> String {
         None => format!("msg-{entry_id}"),
         Some(_) => format!("thread-msg-{entry_id}"),
     }
+}
+
+/// The element key of the row that shows the message `event_id` in `timeline`, that of `key`.
+pub(super) fn row_of(timeline: &RoomTimeline, key: &TimelineKey, event_id: &str) -> Option<String> {
+    timeline
+        .entries
+        .iter()
+        .find(|entry| matches!(&entry.kind, EntryView::Message(item) if item.message.event_id == event_id))
+        .map(|entry| row_key(key, &entry.id))
 }
 
 /// One row of a timeline, planned before any is built: rows are built only when the virtual
@@ -585,7 +600,7 @@ fn build_row(cx: &Context<'_>, timeline: &RoomTimeline, key: &str, row: &Row, p:
         },
         Row::ReadMarker(id) => {
             let opacity = timeline.read_marker_opacity(id);
-            let divider = rule_with_label(key, t!("timeline.new"), p.mention, p)
+            let divider = rule_with_label(key, t!("timeline.new"), p.mention_text, p)
                 .opacity(opacity)
                 .opacity_motion(rune::Spring::new(crate::state::READ_MARKER_FADE, 0.0));
             // A fade runs on through history landing around it; a divider a page brings lands
@@ -646,11 +661,28 @@ pub fn timeline(cx: &Context<'_>, timeline: Option<&RoomTimeline>, view_key: &st
     let content_width = if readers_column { beside - readers } else { beside };
     // One selection across the messages, as a web page's paragraphs are: a drag carries from one
     // message into the next, through rows not yet built, and Cmd+C copies them all.
+    let target = if cx.in_thread() { ComposerTarget::Thread } else { ComposerTarget::Room };
+    let newest = plan.iter().rev().find(|(_, row)| matches!(row, Row::Message { .. })).map(|(key, _)| key.clone());
     let mut list = col()
         .w_full()
         .py(16.0)
         .growth(rune::GrowthSpec::default())
         .selection_group(true)
+        // One Tab stop, the newest message: the arrow keys move from message to message, and
+        // Escape goes back to writing.
+        .role("list")
+        .label(match cx.in_thread() {
+            true => t!("a11y.thread_messages").to_owned(),
+            false => tf!("a11y.messages", room = inline_name(cx.room, cx.settings)),
+        })
+        .focus_group()
+        .on_key(move |_: &mut State, key, tx| {
+            let leaves = key.key == rune::Key::Escape;
+            if leaves {
+                tx.focus(composer_field(target), false);
+            }
+            leaves
+        })
         .virtual_rows(
             plan.len(),
             ESTIMATED_ROW,
@@ -722,6 +754,9 @@ pub fn timeline(cx: &Context<'_>, timeline: Option<&RoomTimeline>, view_key: &st
     // The keys change only with the plan, so Rune need not ask for them again until then.
     if revision != 0 {
         list = list.virtual_rows_version(version);
+    }
+    if let Some(newest) = newest {
+        list = list.focus_group_active(newest);
     }
 
     // Disarm while loading. When a short page lands still within one screen of the top,
@@ -830,7 +865,7 @@ fn start(key: &str, cx: &Context<'_>, p: &Palette) -> El {
         .px(20.0)
         .pb(16.0)
         .gap(6.0)
-        .child(text(display_name(room, cx.settings)).font(font::TITLE).color(p.text))
+        .child(heading(text(display_name(room, cx.settings)).font(font::TITLE).color(p.text), 2))
         .child(
             text(tf!("timeline.start", room = inline_name(room, cx.settings)))
                 .font(font::BODY)
@@ -862,7 +897,7 @@ fn rule_with_label(key: &str, label: &str, color: rune::Color, p: &Palette) -> E
         .gap(12.0)
         .center_y()
         .child(line())
-        .child(text(label.to_owned()).font(font::SECTION).color(color))
+        .child(heading(text(label.to_owned()).font(font::SECTION).color(color), 3))
         .child(line())
 }
 
@@ -913,10 +948,16 @@ fn civil_date(days: i64) -> (i64, u32, u32) {
 }
 
 /// The emoji a sender's status message starts with, beside their name; the message on hover.
-fn status_emoji(event_id: &str, message: Option<&str>) -> Option<El> {
+fn status_emoji(event_id: &str, message: Option<&str>, p: &Palette) -> Option<El> {
     let message = message?;
     let emoji = crate::state::leading_emoji(message)?;
-    Some(text(emoji.to_owned()).key(format!("status-emoji-{event_id}")).font(font::BODY).help(message.to_owned()))
+    Some(
+        text(emoji.to_owned())
+            .key(format!("status-emoji-{event_id}"))
+            .font(font::BODY)
+            .color(p.text)
+            .help(message.to_owned()),
+    )
 }
 
 /// One message, laid out as the settings ask: a classic row or a chat bubble.
@@ -928,9 +969,38 @@ fn message_row(
     latest_call: bool,
     p: &Palette,
 ) -> El {
-    match cx.layout {
-        MessageLayout::Rows => classic_row(cx, key, item, continues, latest_call, p),
-        MessageLayout::Bubbles => bubble_row(cx, key, item, continues, latest_call, p),
+    let mark = message_mark(cx, &item.message, p);
+    let on_mark = mark.map_or(*p, |mark| p.on(mark.fill));
+    let row = match cx.layout {
+        MessageLayout::Rows => classic_row(cx, key, item, continues, latest_call, &on_mark),
+        MessageLayout::Bubbles => bubble_row(cx, key, item, continues, latest_call, &on_mark),
+    };
+    match mark {
+        Some(Mark { fill, edge: Some(edge) }) => row.fill(fill).border_sides([0.0, 0.0, 0.0, 3.0], edge),
+        Some(Mark { fill, edge: None }) => row.fill(fill),
+        None => row,
+    }
+}
+
+/// How a message stands out from the others: a wash behind its row and a line at its edge.
+#[derive(Clone, Copy)]
+struct Mark {
+    fill: Color,
+    edge: Option<Color>,
+}
+
+/// The message jumped to lights up a moment; a pinned one (in classic rows; a bubble says it
+/// itself) and one mentioning the user keep theirs.
+fn message_mark(cx: &Context<'_>, message: &Message, p: &Palette) -> Option<Mark> {
+    let rows = cx.layout == MessageLayout::Rows;
+    if cx.flash == Some(message.event_id.as_str()) {
+        Some(Mark { fill: p.accent.alpha(ACCENT_TINT), edge: rows.then_some(p.accent) })
+    } else if rows && cx.room.pinned.contains(&message.event_id) {
+        Some(Mark { fill: p.accent.alpha(0.06), edge: Some(p.accent) })
+    } else if message.highlighted && message.sender_id != cx.account.as_str() {
+        Some(Mark { fill: p.warning.alpha(0.10), edge: Some(p.warning) })
+    } else {
+        None
     }
 }
 
@@ -1031,9 +1101,11 @@ fn status_line(cx: &Context<'_>, message: &Message, p: &Palette) -> Option<El> {
 /// `el` opening the earlier versions of the edited `message` when pressed.
 fn edit_history_opener(cx: &Context<'_>, message: &Message, el: El) -> El {
     let (room_id, event_id) = (cx.key.room_id.clone(), message.event_id.clone());
-    el.key(cx.key(&format!("edited-{}", message.event_id)))
+    // Reaches past its words, so it is no smaller a target than 24 points.
+    el.py(EDITED_REACH)
+        .my(-EDITED_REACH)
+        .key(cx.key(&format!("edited-{}", message.event_id)))
         .role("button")
-        .label(t!("message.edit_history"))
         .help(t!("message.edit_history"))
         .cursor(rune::Cursor::Pointer)
         .focusable(true)
@@ -1057,8 +1129,8 @@ fn pinned_label(p: &Palette) -> El {
     row()
         .gap(5.0)
         .center_y()
-        .child(icon(&icons::PIN, 12.0).color(p.accent))
-        .child(text(t!("message.pinned")).font(font::META).color(p.accent))
+        .child(icon(&icons::PIN, 12.0).color(p.accent_text))
+        .child(text(t!("message.pinned")).font(font::META).color(p.accent_text))
 }
 
 /// The sender's picture with their presence dot, and on hover what they show in words; pressing
@@ -1084,7 +1156,7 @@ fn sender_face(cx: &Context<'_>, key: &str, message: &Message, p: &Palette) -> E
         Some(words) => face.help(words),
         None => face,
     };
-    opens_person(face, message, cx.settings)
+    opens_person(face, cx, message)
 }
 
 /// The column at a room message's right for who has read it, filled or not and as tall as the
@@ -1118,18 +1190,116 @@ pub(super) fn message_menu(key: &TimelineKey, event_id: &str, point: rune::Point
     Popover::MessageMenu { key: key.clone(), event_id: event_id.to_owned(), at: Some((point.x as i32, point.y as i32)) }
 }
 
+/// What a screen reader says of a message as its row takes focus: who sent it and when, what it
+/// says, then what the row shows beside that.
+fn spoken(cx: &Context<'_>, message: &Message) -> String {
+    let mut words = tf!(
+        "a11y.message",
+        name = cx.settings.person_name(&message.sender_name),
+        time = clock_time(local_ms(message.timestamp_ms)),
+        text = crate::state::preview_text(message)
+    );
+    let mut also = |word: &str| {
+        words.push_str(", ");
+        words.push_str(word);
+    };
+    if let Some(name) = message.reply_to.as_ref().and_then(|quote| quote.sender_name.as_deref()) {
+        also(&tf!("a11y.in_reply_to", name = cx.settings.person_name(name)));
+    }
+    if from_service(cx, message) {
+        also(t!("widgets.service"));
+    }
+    if message.highlighted && message.sender_id != cx.account.as_str() {
+        also(t!("a11y.mentions_you"));
+    }
+    if let Some(status) = status_words(message) {
+        also(&status);
+    }
+    if cx.room.pinned.contains(&message.event_id) {
+        also(t!("message.pinned"));
+    }
+    if !message.reactions.is_empty() {
+        let count: u64 = message.reactions.iter().map(|reaction| u64::from(reaction.count)).sum();
+        also(&tp!("a11y.reactions", count));
+    }
+    if let Some(thread) = threaded(cx, message) {
+        also(&thread_label(thread));
+    }
+    words
+}
+
+/// A message's row as an item of its timeline: the arrow keys move from one to the next, Right
+/// steps into what it holds (its sender, links, files, reactions) and Left comes back. A press
+/// leaves focus where it is, in the composer.
+fn message_item(row: El, key: &str, cx: &Context<'_>, message: &Message) -> El {
+    // Tab passes by what a message holds, or it would stop at every name, link and reaction on
+    // the way through the conversation.
+    let row = if cx.stepped_into == Some(key) { row } else { out_of_tab_order(row) };
+    let (inside, back, left) = (key.to_owned(), key.to_owned(), key.to_owned());
+    row.role("listitem")
+        .label(spoken(cx, message))
+        .focusable(true)
+        .keyboard_focus_only()
+        .chain_on_key(move |s: &mut State, key, tx| match key.key {
+            rune::Key::Right if key.mods == rune::Mods::default() => {
+                s.stepped_into = Some(inside.clone());
+                tx.focus_next_in(inside.clone(), true);
+                true
+            }
+            rune::Key::Left if key.mods == rune::Mods::default() => {
+                s.stepped_into = None;
+                tx.focus(back.clone(), true);
+                true
+            }
+            _ => false,
+        })
+        .on_focus_within_change(move |s: &mut State, within, _| {
+            if !within && s.stepped_into.as_ref() == Some(&left) {
+                s.stepped_into = None;
+            }
+        })
+}
+
+/// `el` with the controls in it left out of what Tab stops at; they can still take focus.
+fn out_of_tab_order(mut el: El) -> El {
+    el.children = std::mem::take(&mut el.children)
+        .into_iter()
+        .map(|child| {
+            let child = out_of_tab_order(child);
+            if child.cold.focus.enabled { child.tab_index(-1) } else { child }
+        })
+        .collect();
+    el
+}
+
 /// What every message row does, whatever its layout: the hover group its toolbar shows with,
-/// the menu on a right click, and in a room, opening the message's thread on a press. The hover
-/// toolbar is the layout's to place.
+/// the menu on a right click (or the Menu key), and in a room, opening the message's thread on a
+/// press. The hover toolbar is the layout's to place; a screen reader has its buttons as the
+/// row's own actions.
 fn message_actions(row: El, cx: &Context<'_>, message: &Message) -> El {
     let (menu_key, id) = (cx.key.clone(), message.event_id.clone());
-    let row = row.hover_group();
-    let mut row = row.on_secondary_press(move |s: &mut State, point, _| {
-        s.popover = Some(message_menu(&menu_key, &id, point));
+    let mut row = opens_menu(row.hover_group(), move |s, point, _| {
+        s.popover = Some(match point {
+            Some(point) => message_menu(&menu_key, &id, point),
+            None => Popover::MessageMenu { key: menu_key.clone(), event_id: id.clone(), at: None },
+        });
     });
+    let target = if cx.in_thread() { ComposerTarget::Thread } else { ComposerTarget::Room };
+    let (react_key, reacted, replied) = (cx.key.clone(), message.event_id.clone(), message.clone());
+    if readable(message) {
+        row = row
+            .a11y_action("react", t!("actions.react"), move |s: &mut State, _| {
+                s.open_emoji(EmojiFor::Reaction { key: react_key.clone(), event_id: reacted.clone() });
+            })
+            .a11y_action("reply", t!("actions.reply"), move |s: &mut State, tx| s.start_reply(target, &replied, tx));
+    }
     if !cx.in_thread() {
-        let root = message.event_id.clone();
-        row = row.cursor(rune::Cursor::Pointer).on_press(move |s: &mut State| s.open_thread(&root));
+        let (root, threaded) = (message.event_id.clone(), message.event_id.clone());
+        row = row.cursor(rune::Cursor::Pointer).on_press(move |s: &mut State| s.open_thread(&root)).a11y_action(
+            "thread",
+            t!("actions.thread"),
+            move |s: &mut State, _| s.open_thread(&threaded),
+        );
     }
     row
 }
@@ -1173,9 +1343,9 @@ fn classic_row(
             .gap(8.0)
             .center_y()
             .min_w(0.0)
-            .child(opens_person(name, message, cx.settings).focusable(true))
+            .child(opens_person(name.min_w(24.0).py(NAME_REACH).my(-NAME_REACH), cx, message).focusable(true))
             .children(service_badge(cx, message, p))
-            .children(status_emoji(&message.event_id, cx.data.status_message_of(&message.sender_id)))
+            .children(status_emoji(&message.event_id, cx.data.status_message_of(&message.sender_id), p))
             .child(text(clock_time(local_ms(message.timestamp_ms))).font(font::META).color(p.text_muted));
         if let Some(status) = status {
             meta = meta.child(status);
@@ -1192,7 +1362,8 @@ fn classic_row(
     } else {
         content
     };
-    let gutter = if continues { el().w(AVATAR) } else { sender_face(cx, key, message, p) };
+    // The name beside it says and does the same, once for a screen reader.
+    let gutter = if continues { el().w(AVATAR) } else { sender_face(cx, key, message, p).a11y_hidden() };
     let mut row = row()
         .key(key.to_owned())
         .w_full()
@@ -1205,18 +1376,11 @@ fn classic_row(
         .child(gutter)
         .child(content)
         .children(readers_cell(cx, message, p));
-    // The message jumped to lights up a moment; one mentioning the user keeps a warm mark.
-    if cx.flash == Some(message.event_id.as_str()) {
-        row = row.fill(p.accent.alpha(0.16)).border_sides([0.0, 0.0, 0.0, 3.0], p.accent);
-    } else if pinned {
-        row = row.fill(p.accent.alpha(0.06)).border_sides([0.0, 0.0, 0.0, 3.0], p.accent);
-    } else if message.highlighted && message.sender_id != cx.account.as_str() {
-        row = row.fill(p.warning.alpha(0.10)).border_sides([0.0, 0.0, 0.0, 3.0], p.warning);
-    }
     if interactive {
         row = row.hover(p.hover);
     }
-    if actions { message_actions(row, cx, message) } else { row }
+    let row = if actions { message_actions(row, cx, message) } else { row };
+    message_item(row, key, cx, message)
 }
 
 /// The most of the timeline's width a bubble takes, and the most it takes at all.
@@ -1288,16 +1452,16 @@ fn bubble_row(cx: &Context<'_>, key: &str, item: &TimelineItem, continues: bool,
         let name = text(cx.settings.person_name(&message.sender_name))
             .key(format!("{key}-sender-name"))
             .font(font::SECTION)
-            .color(super::theme::identity_color(&message.sender_id))
+            .color(super::theme::legible(super::theme::identity_color(&message.sender_id), &[p.bg, p.bubble]))
             .shrink()
             .truncate();
         row()
             .gap(6.0)
             .center_y()
             .min_w(0.0)
-            .child(opens_person(name, message, cx.settings).focusable(true))
+            .child(opens_person(name.min_w(24.0).py(NAME_REACH).my(-NAME_REACH), cx, message).focusable(true))
             .children(service_badge(cx, message, p))
-            .children(status_emoji(&message.event_id, cx.data.status_message_of(&message.sender_id)))
+            .children(status_emoji(&message.event_id, cx.data.status_message_of(&message.sender_id), p))
     });
     let mut time = clock_time(local_ms(message.timestamp_ms));
     if let Some(status) = status_words(message) {
@@ -1359,33 +1523,44 @@ fn bubble_row(cx: &Context<'_>, key: &str, item: &TimelineItem, continues: bool,
         .items_start()
         .opacity(if message.pending { 0.6 } else { 1.0 });
     if !own {
-        // Without the name, the picture is the keyboard's way to the person.
-        row = row.child(if continues { el().w(AVATAR) } else { sender_face(cx, key, message, p).focusable(!named) });
+        row = row.child(if continues {
+            el().w(AVATAR)
+        } else {
+            let face = sender_face(cx, key, message, p);
+            // Without the name, the picture is the keyboard's and a screen reader's way to the
+            // person.
+            if named { face.a11y_hidden() } else { face.focusable(true) }
+        });
     }
-    let mut row = row.child(column).children(readers_cell(cx, message, p));
-    // The message jumped to lights up a moment; one mentioning the user keeps a warm mark.
-    if cx.flash == Some(message.event_id.as_str()) {
-        row = row.fill(p.accent.alpha(0.16));
-    } else if message.highlighted && message.sender_id != cx.account.as_str() {
-        row = row.fill(p.warning.alpha(0.10)).border_sides([0.0, 0.0, 0.0, 3.0], p.warning);
-    }
-    if actions { message_actions(row, cx, message) } else { row }
+    let row = row.child(column).children(readers_cell(cx, message, p));
+    let row = if actions { message_actions(row, cx, message) } else { row };
+    message_item(row, key, cx, message)
 }
 
 /// The sender's name or picture on a message, opening their person panel rather than the thread.
 /// The name is the keyboard's stop for it; the picture is the same action for the pointer.
-fn opens_person(sender: El, message: &Message, settings: &crate::state::Settings) -> El {
+fn opens_person(sender: El, cx: &Context<'_>, message: &Message) -> El {
     let person = matrix_core::Person {
         id: message.sender_id.clone(),
         name: message.sender_name.clone(),
         avatar: message.sender_avatar.clone(),
     };
+    let sender = match cx.data.presence.get(&message.sender_id).and_then(presence_text) {
+        Some(words) => sender.description(words),
+        None => sender,
+    };
     sender
         .role("button")
-        .label(settings.person_name(&message.sender_name))
+        .label(cx.settings.person_name(&message.sender_name))
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State| s.show_side(crate::state::SidePanel::Person(person.clone())))
 }
+
+/// How far a sender's name takes a press above and below its words, so it is no smaller a target
+/// than 24 points (WCAG 2.2, 2.5.8) without spreading the message.
+pub(super) const NAME_REACH: f32 = 4.0;
+/// The same for "(edited)", in its smaller type.
+const EDITED_REACH: f32 = 5.0;
 
 /// A toolbar button's side, the space between buttons, and the toolbar's padding around them.
 const TOOL: f32 = 30.0;
@@ -1439,6 +1614,12 @@ fn toolbar_pins(cx: &Context<'_>, message: &Message, at: ToolbarAt, width: f32) 
     }
 }
 
+/// Whether `message` says something to react to, answer or keep: not once deleted, nor while its
+/// key is missing, and a call's card says how a call went.
+pub(super) fn readable(message: &Message) -> bool {
+    !matches!(message.content, MessageContent::Redacted | MessageContent::Undecryptable(_) | MessageContent::Call(_))
+}
+
 /// Whether `message` is the user's own text and can be edited (`State::start_edit`): its toolbar
 /// and its menu (`message_actions::menu`) offer Edit.
 pub(super) fn editable(message: &Message, own: &str) -> bool {
@@ -1455,10 +1636,7 @@ fn toolbar(cx: &Context<'_>, message: &Message, at: ToolbarAt, p: &Palette) -> E
     let (react, thread) = (!matches!(message.content, MessageContent::Call(_)), !cx.in_thread());
     let edit = editable(message, cx.account.as_str());
     // What can be read can be saved for later, as the menu offers it.
-    let save = !matches!(
-        message.content,
-        MessageContent::Redacted | MessageContent::Undecryptable(_) | MessageContent::Call(_)
-    );
+    let save = readable(message);
     let wanted = 2 + usize::from(react) + usize::from(thread) + usize::from(save) + usize::from(edit);
     let roomy = toolbar_width(wanted) <= cx.content_width;
     let (react, reply, thread, save, edit) = (roomy && react, roomy, roomy && thread, roomy && save, roomy && edit);
@@ -1478,7 +1656,8 @@ fn toolbar(cx: &Context<'_>, message: &Message, at: ToolbarAt, p: &Palette) -> E
             .cursor(rune::Cursor::Pointer)
             .label(label.to_owned())
             .help(label.to_owned())
-            .focusable(true)
+            // For the pointer: the row's menu (the Menu key) and actions hold all of these.
+            .focusable(false)
             .child(icon(glyph, 18.0).color(p.text_muted))
     };
     let (key, quoted) = (cx.key.clone(), message.clone());
@@ -1500,6 +1679,8 @@ fn toolbar(cx: &Context<'_>, message: &Message, at: ToolbarAt, p: &Palette) -> E
         // a shown one, above its row, keeps its row hovered and the row under it not. A press
         // between its buttons is its own, not the message's under it, and shows no hand.
         .on_press(|_: &mut State| {})
+        // The message has these as its own actions, and the rest in its menu.
+        .a11y_hidden()
         .cursor(rune::Cursor::Default);
     if react {
         bar = bar.child(button(&icons::SMILE, t!("actions.react"), "react").on_press(move |s: &mut State| {
@@ -1558,14 +1739,20 @@ fn quote_block(cx: &Context<'_>, quote: &Quote, p: &Palette) -> El {
     let sender = cx.settings.person_name(quote.sender_name.as_deref().unwrap_or_default());
     let body = quote_text(quote);
     let (account, room_id, event_id) = (cx.account.clone(), cx.key.room_id.clone(), quote.event_id.clone());
-    row()
-        .key(cx.key(&format!("quote-{}", quote.event_id)))
+    let quoted = row().key(cx.key(&format!("quote-{}", quote.event_id)));
+    let quoted = if sender.is_empty() {
+        quoted.label(body.clone())
+    } else {
+        quoted.label(tf!("a11y.said", name = sender, text = body)).description(tf!("quote.jump", name = sender))
+    };
+    quoted
         .max_w(560.0)
         .gap(8.0)
         .radius(4.0)
         .hover(p.hover)
         .role("button")
-        .label(tf!("quote.jump", name = sender))
+        .focusable(true)
+        .keyboard_focus_only()
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State| s.jump_to_message(&account, &room_id, &event_id))
         .child(el().w(3.0).h_full().min_h(32.0).radius(2.0).fill(p.text_muted.alpha(0.5)))
@@ -1576,7 +1763,8 @@ fn quote_block(cx: &Context<'_>, quote: &Quote, p: &Palette) -> El {
                 .min_w(0.0)
                 .py(2.0)
                 .child(text(sender).font(font::META.family(rune::Family::Sans)).color(p.text).truncate())
-                .child(text(body).font(font::META).color(p.text_muted).max_lines(2).truncate()),
+                .child(text(body).font(font::META).color(p.text_muted).max_lines(2).truncate())
+                .a11y_hidden(),
         )
 }
 
@@ -1634,16 +1822,19 @@ fn reactions(cx: &Context<'_>, message: &Message, p: &Palette) -> El {
             .cursor(rune::Cursor::Pointer)
             .label(format!("{label} {}", reaction.count))
             .checked(reaction.mine)
-            .child(symbol)
-            .child(text(reaction.count.to_string()).font(font::META).color(if reaction.mine {
-                p.accent
-            } else {
-                p.text_muted
-            }))
-            .on_press(move |s: &mut State| s.react(key.clone(), &event_id, &emoji))
-            .on_secondary_press(move |s: &mut State, _, _| {
-                s.toggle_message_people(&list_key, &list_event, MessagePeople::Reactors(list_emoji.clone()));
-            });
+            .focusable(true)
+            .keyboard_focus_only()
+            .child(symbol.a11y_hidden())
+            .child(
+                text(reaction.count.to_string())
+                    .font(font::META)
+                    .color(if reaction.mine { p.accent_text } else { p.text_muted })
+                    .a11y_hidden(),
+            )
+            .on_press(move |s: &mut State| s.react(key.clone(), &event_id, &emoji));
+        chip = opens_menu(chip, move |s, _, _| {
+            s.toggle_message_people(&list_key, &list_event, MessagePeople::Reactors(list_emoji.clone()));
+        });
         if let Some(names) = cx.data.reactor_names(&cx.key.room_id, reaction, cx.settings) {
             chip = chip.help(names);
         }
@@ -1681,18 +1872,19 @@ fn thread_footer(root: &str, thread: &ThreadSummary, said: &Palette) -> El {
     let root = root.to_owned();
     let lead = if thread.unread { unread_dot(said) } else { icon(&icons::THREAD, 14.0).color(said.text_muted) };
     let count = text(tp!("thread.replies", thread.replies)).font(font::SECTION).color(if thread.unread {
-        said.accent
+        said.accent_text
     } else {
         said.text
     });
-    let when = thread
-        .latest_at
-        .map(|at| text(format!("· {}", reply_when(at))).font(font::META).color(said.text_muted).shrink().truncate());
+    let when = thread.latest_at.map(|at| {
+        text(format!("· {}", reply_when(at))).font(font::META).color(said.text_muted).shrink().truncate().a11y_hidden()
+    });
     row()
         .key(format!("thread-link-{root}"))
         .w_full()
         .mt(2.0)
         .pt(6.0)
+        .min_h(24.0)
         .gap(6.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], said.text.alpha(0.1))
@@ -1734,6 +1926,8 @@ fn thread_link(root: &str, thread: &ThreadSummary, cx: &Context<'_>, p: &Palette
         .hover(p.hover.alpha(p.hover.a * 2.0))
         .role("button")
         .label(thread_label(thread))
+        .focusable(true)
+        .keyboard_focus_only()
         .cursor(rune::Cursor::Pointer);
     if thread.unread {
         link = link.child(unread_dot(p));
@@ -1746,9 +1940,9 @@ fn thread_link(root: &str, thread: &ThreadSummary, cx: &Context<'_>, p: &Palette
             cx.media,
             22.0,
         )),
-        None => link.child(icon(&icons::THREAD, 18.0).color(p.accent)),
+        None => link.child(icon(&icons::THREAD, 18.0).color(p.accent_text)),
     };
-    link = link.child(text(tp!("thread.replies", thread.replies)).font(font::BODY_STRONG).color(p.accent));
+    link = link.child(text(tp!("thread.replies", thread.replies)).font(font::BODY_STRONG).color(p.accent_text));
     if let Some(at) = thread.latest_at {
         const DAY: u64 = 86_400_000;
         let (at, now) = (local_ms(at), local_ms(now_ms()));
@@ -1761,7 +1955,7 @@ fn thread_link(root: &str, thread: &ThreadSummary, cx: &Context<'_>, p: &Palette
             tf!("thread.last_reply", date = date_label(at, now), time = time)
         };
         // Cut short in a narrow message rather than reach into the readers' column.
-        link = link.child(text(when).font(font::META).color(p.text_muted).shrink().truncate());
+        link = link.child(text(when).font(font::META).color(p.text_muted).shrink().truncate().a11y_hidden());
     }
     link.on_press(move |s: &mut State| s.open_thread(&root))
 }
@@ -1802,12 +1996,13 @@ fn linked_gif(url: &str, max_width: f32, gifs: &GifCache, p: &Palette) -> El {
     }
 }
 
+/// Whether a service that posts to the room sent `message`, not a person.
+fn from_service(cx: &Context<'_>, message: &Message) -> bool {
+    cx.data.widgets.get(&cx.room.room_id).is_some_and(|listed| listed.services.contains(&message.sender_id))
+}
+
 fn service_badge(cx: &Context<'_>, message: &Message, p: &Palette) -> Option<El> {
-    let listed = cx.data.widgets.get(&cx.room.room_id)?;
-    listed
-        .services
-        .iter()
-        .any(|id| id == &message.sender_id)
+    from_service(cx, message)
         .then(|| text(t!("widgets.service")).font(font::META).color(p.text_muted).shrink().truncate())
 }
 
@@ -1844,15 +2039,8 @@ fn message_body(item: &TimelineItem, cx: &Context<'_>, latest_call: bool, p: &Pa
                 _ => attachment_card(&item.message.event_id, attachment, cx, held, p),
             }
         }
-        (MessageContent::Redacted, _) => notice_text(t!("message.deleted"), p),
-        (MessageContent::Undecryptable(reason), _) => {
-            let label = match reason {
-                DecryptionFailure::NotMember => t!("message.not_member"),
-                DecryptionFailure::KeyNotShared => t!("message.key_not_shared"),
-                DecryptionFailure::UnverifiedSession => t!("message.verify_session"),
-                DecryptionFailure::Unknown => t!("message.undecryptable"),
-            };
-            notice_text(label, p)
+        (MessageContent::Redacted | MessageContent::Undecryptable(_), _) => {
+            notice_text(&crate::state::preview_text(&item.message), p)
         }
         (MessageContent::Poll(poll), _) => {
             let own = item.message.sender_id == cx.account.as_str();
@@ -1886,8 +2074,8 @@ fn call_card(cx: &Context<'_>, event_id: &str, card: &CallCard, latest_call: boo
         .size(40.0, 40.0)
         .radius(10.0)
         .center()
-        .fill(if ongoing { p.success } else { p.hover })
-        .child(icon(glyph, 20.0).color(if ongoing { p.on_accent } else { p.text_muted }));
+        .fill(if ongoing { p.success_fill } else { p.hover })
+        .child(icon(glyph, 20.0).color(if ongoing { Color::WHITE } else { p.text_muted }));
     let words = col()
         .grow(1.0)
         .min_w(0.0)
@@ -1918,7 +2106,7 @@ fn call_card(cx: &Context<'_>, event_id: &str, card: &CallCard, latest_call: boo
     } else if ongoing && !card.direct && cx.room.call.via.is_some() {
         let video = card.video == Some(true);
         entry = entry.child(
-            super::call::pill(&icons::CALL, t!("call.join"), p.success, p)
+            super::call::pill(&icons::CALL, t!("call.join"), p.success_fill)
                 .key(cx.key(&format!("call-card-join-{event_id}")))
                 .on_press(move |s: &mut State| s.start_call(video)),
         );
@@ -2016,7 +2204,7 @@ fn location_card(message: &Message, location: &matrix_core::Location, cx: &Conte
         .label(super::location::title(location))
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
-        .child(map)
+        .child(map.a11y_hidden())
         .child(
             text(super::location::title(location)).font(font::BODY_STRONG).color(p.text).px(10.0).py(6.0).truncate(),
         );
@@ -2060,7 +2248,8 @@ fn link_card(
         words = words.child(text(site.clone()).font(font::META).color(p.text_muted).truncate());
     }
     if let Some(title) = &card.title {
-        words = words.child(text(title.clone()).font(font::BODY_STRONG).color(p.accent).max_lines(2).wrap_anywhere());
+        words =
+            words.child(text(title.clone()).font(font::BODY_STRONG).color(p.accent_text).max_lines(2).wrap_anywhere());
     }
     if let Some(description) = &card.description {
         words = words.child(text(description.clone()).font(font::META).color(p.text).max_lines(3).wrap_anywhere());
@@ -2089,7 +2278,7 @@ fn link_card(
                             .gap(4.0)
                             .items_center()
                             .child(icon(&icons::EYE_OFF, 18.0).color(p.text_muted))
-                            .child(text(t!("safety.show_media")).font(font::META).color(p.accent)),
+                            .child(text(t!("safety.show_media")).font(font::META).color(p.accent_text)),
                     )
                     .on_press({
                         let image = image.clone();
@@ -2109,7 +2298,6 @@ fn link_card(
     if let Some(thumb) = under {
         words = words.child(thumb.mt(6.0));
     }
-    let label = card.title.clone().unwrap_or_else(|| url.to_owned());
     let opened = url.to_owned();
     let entry = row()
         .key(key.to_owned())
@@ -2122,7 +2310,6 @@ fn link_card(
         .border(1.0, p.divider)
         .hover(p.hover.alpha(p.hover.a * 2.0))
         .role("link")
-        .label(label)
         .help(url.to_owned())
         .cursor(rune::Cursor::Pointer)
         .focusable(true)
@@ -2188,8 +2375,14 @@ fn image_preview(event_id: &str, attachment: &Attachment, cx: &Context<'_>, held
         .size(w, h)
         .mt(4.0)
         .radius(8.0)
-        .role("img")
-        .label(attachment.name.clone())
+        .role("button")
+        .label(if attachment.kind == AttachmentKind::Video {
+            tf!("a11y.video", name = attachment.name)
+        } else {
+            tf!("a11y.picture", name = attachment.name)
+        })
+        .focusable(true)
+        .keyboard_focus_only()
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
         // Dragged out, the file goes to another app; a press without moving still opens it.
@@ -2272,8 +2465,9 @@ fn attachment_card(event_id: &str, attachment: &Attachment, cx: &Context<'_>, he
     };
     let mut titles =
         col().min_w(0.0).shrink().child(text(attachment.name.clone()).font(font::BODY_STRONG).color(p.text).truncate());
-    if let Some(size) = attachment.size {
-        titles = titles.child(text(human_size(size)).font(font::META).color(p.text_muted));
+    let size = attachment.size.map(human_size);
+    if let Some(size) = &size {
+        titles = titles.child(text(size.clone()).font(font::META).color(p.text_muted).a11y_hidden());
     }
     let (opened, key, id) = (attachment.clone(), cx.key.clone(), event_id.to_owned());
     let card = row()
@@ -2288,19 +2482,22 @@ fn attachment_card(event_id: &str, attachment: &Attachment, cx: &Context<'_>, he
         .fill(p.surface)
         .border(1.0, p.divider)
         .hover(p.hover.alpha(p.hover.a * 2.0))
-        .role("button")
+        .role(if held { "group" } else { "button" })
         .label(attachment.name.clone())
         .child(
             el().size(36.0, 36.0)
                 .radius(6.0)
                 .fill(p.accent.alpha(0.15))
                 .center()
-                .child(icon(glyph, 20.0).color(p.accent)),
+                .child(icon(glyph, 20.0).color(p.accent_text)),
         )
         .child(titles);
+    let card = described(card, size.as_deref());
     if !held {
         let (dragged, account) = (attachment.clone(), cx.account.clone());
         return card
+            .focusable(true)
+            .keyboard_focus_only()
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
             .drag_out(move |s: &State| s.drag_attachment(&account, &dragged));
@@ -2410,7 +2607,10 @@ fn audio_card(message: &Message, attachment: &Attachment, cx: &Context<'_>, p: &
     let card = audio_player(event_id, attachment, &clips, cx.content_width, p);
     // A voice card keeps to its message's side: the right for the user's own bubbles.
     let card = if cx.on_right(message) { card.self_end() } else { card };
-    card.cursor(rune::Cursor::Pointer)
+    card.role("button")
+        .focusable(true)
+        .keyboard_focus_only()
+        .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_attachment(&key, &id, &opened, tx))
 }
 
@@ -2464,7 +2664,7 @@ pub fn audio_player(event_id: &str, attachment: &Attachment, clips: &Clips<'_>, 
         .key(format!("audio-play-{event_id}"))
         .size(PLAY, PLAY)
         .radius(PLAY / 2.0)
-        .fill(p.accent)
+        .fill(p.accent_fill)
         .center()
         .role("button")
         .focusable(true)
@@ -2477,6 +2677,7 @@ pub fn audio_player(event_id: &str, attachment: &Attachment, clips: &Clips<'_>, 
     let indent = fit.indent();
     let mut card = col()
         .key(format!("audio-{event_id}"))
+        .role("group")
         .self_start()
         .mt(4.0)
         .pl(fit.padding().0)
@@ -2487,7 +2688,11 @@ pub fn audio_player(event_id: &str, attachment: &Attachment, clips: &Clips<'_>, 
         .radius(12.0)
         .fill(p.surface)
         .border(1.0, p.divider)
-        .label(if voice { t!("audio.voice").to_owned() } else { attachment.name.clone() });
+        .label(format!(
+            "{}{}",
+            if voice { t!("audio.voice") } else { &attachment.name },
+            time.map(|time| format!(", {}", minutes(time))).unwrap_or_default(),
+        ));
     if !voice {
         card = card
             .child(text(attachment.name.clone()).font(font::BODY_STRONG).color(p.text).truncate().ml(indent).w(width));
@@ -2501,7 +2706,7 @@ pub fn audio_player(event_id: &str, attachment: &Attachment, clips: &Clips<'_>, 
     };
     let mut footer = row().ml(footer_indent).w(footer_width).min_h(20.0).center_y().flex_wrap().gap(4.0);
     if let Some(time) = time {
-        footer = footer.child(text(minutes(time)).font(font::META).color(p.text_muted));
+        footer = footer.child(text(minutes(time)).font(font::META).color(p.text_muted).a11y_hidden());
     }
     if clip.is_some() {
         footer = footer.child(el().grow(1.0)).child(speed_button(event_id, clips.speed, p));
@@ -2563,6 +2768,7 @@ fn waveform(
         .fill(p.accent)
         .border(2.0, p.surface);
     let (scrubbed, stepped, ended) = (attachment.clone(), attachment.clone(), attachment.clone());
+    let keyed = attachment.clone();
     el().key(format!("audio-wave-{event_id}"))
         .w(width + KNOB)
         .h(WAVE_HEIGHT)
@@ -2582,6 +2788,16 @@ fn waveform(
             s.scrub_audio(&scrubbed, f64::from((drag.x - KNOB / 2.0) / width.max(1.0)), scrub);
         })
         .on_step(move |s: &mut State, steps, _| s.step_audio(&stepped, steps))
+        // The message around it takes the arrows too, to move in and out of what it holds.
+        .on_key(move |s: &mut State, key, _| {
+            let steps = match key.key {
+                rune::Key::Right => 1,
+                rune::Key::Left => -1,
+                _ => return false,
+            };
+            s.step_audio(&keyed, steps);
+            true
+        })
         .on_step_limit(move |s: &mut State, end, _| s.seek_audio(&ended, if end { 1.0 } else { 0.0 }))
         .child(row().absolute(KNOB / 2.0, 0.0).w(width).h(WAVE_HEIGHT).gap(WAVE_GAP).center_y().children(heights))
         .child(knob)
@@ -2592,16 +2808,16 @@ fn speed_button(event_id: &str, speed: PlaybackSpeed, p: &Palette) -> El {
     let rate = I18N.decimal(speed.rate(), 1);
     el().key(format!("audio-speed-{event_id}"))
         .px(7.0)
-        .h(20.0)
+        .h(24.0)
         .center()
-        .radius(10.0)
+        .radius(12.0)
         .border(1.0, p.divider)
         .hover(p.hover)
         .role("button")
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
         .label(tf!("audio.speed_label", rate = rate.clone()))
-        .child(text(tf!("audio.speed", rate = rate)).font(font::META).color(p.text_muted))
+        .child(text(tf!("audio.speed", rate = rate)).font(font::META).color(p.text_muted).a11y_hidden())
         .on_press(State::cycle_playback_speed)
 }
 

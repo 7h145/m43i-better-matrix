@@ -1206,6 +1206,9 @@ pub struct State {
     pub message_jump: Option<search::MessageJump>,
     /// The message just jumped to, lit a moment.
     pub flash: Option<jump::Flash>,
+    /// The message row the keyboard stepped into, by its element key: what it holds is in the Tab
+    /// order until focus leaves it.
+    pub stepped_into: Option<String>,
     /// The room log's rows in view, whose pictures load.
     pub log_shown: std::ops::Range<usize>,
     /// The latest jump waiting for the engine to find its message, and its account and room:
@@ -1437,6 +1440,7 @@ impl State {
             search: PeopleSearch::default(),
             message_jump: None,
             flash: None,
+            stepped_into: None,
             log_shown: 0..0,
             locating: None,
             packs: packs::Packs::default(),
@@ -2433,6 +2437,14 @@ impl State {
             self.nav.account.as_ref() == Some(&call.info.account)
                 && self.active_room_id() == Some(call.info.room_id.as_str())
         })
+    }
+
+    /// Whether the stage of a call in `room_id` stands in place of its messages and composer,
+    /// wherever the room is shown.
+    pub(super) fn call_hides_chat(&self, account: &AccountId, room_id: &str) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|call| !call.chat && call.info.account == *account && call.info.room_id == room_id)
     }
 
     /// Starts a call in the room shown, or joins the call under way there.

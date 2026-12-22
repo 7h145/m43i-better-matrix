@@ -19,6 +19,7 @@ import type {
 import { t } from '../i18n';
 import { KIND_EMOJI, kindWords, wordsAlone } from '../state/kinds';
 import { AS_SET, type NameFormat, personName } from '../state/names';
+import { hides } from '../state/selectors';
 import type { AccountData, State } from '../state/types';
 
 /** Whether to show a notification: not while its room is on screen in the foreground. */
@@ -45,6 +46,20 @@ export class SyncAlerts {
   shouldPost(sentMs: number, quiet: boolean): boolean {
     return quiet || !(sentMs > 0 && sentMs < this.liveSince);
   }
+}
+
+/**
+ * Whether a screen reader is told of a message that shows on screen (`onScreen`, its own
+ * timeline) rather than in a notification: not of what `data`'s user ignores, nor of a backlog
+ * the app catches up on.
+ */
+export function shouldAnnounce(
+  n: Notification,
+  data: AccountData | undefined,
+  onScreen: boolean,
+  alerts: SyncAlerts,
+): boolean {
+  return onScreen && alerts.shouldPost(n.sent_ms, false) && !(data && hides(data, n.sender_id));
 }
 
 /** Where a tapped notification leads, kept in its data. */
@@ -107,6 +122,13 @@ export function messageBody(n: Notification, format: NameFormat = AS_SET): strin
   const emoji = KIND_EMOJI[n.kind];
 
   return emoji ? `${emoji} ${words}` : words;
+}
+
+/** What a screen reader says of a message arriving in the conversation on screen: by whom, too. */
+export function spokenMessage(n: Notification, format: NameFormat = AS_SET): string {
+  const sender = personName(n.sender_name, format);
+
+  return t(kindWords(n.kind, n.body)?.by ?? 'overview.preview', { sender, body: n.body });
 }
 
 /**

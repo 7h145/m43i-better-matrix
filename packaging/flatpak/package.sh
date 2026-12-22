@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Package the native Linux build from target/release. Run from the repository root.
+set -euo pipefail
+
+id=chat.bettermatrix.desktop
+arch=$(flatpak --default-arch)
+gnome=51
+bundle="better-matrix-linux-$arch.flatpak"
+
+if [[ ! -x target/release/better-matrix ]]; then
+  echo "Build the desktop app first: cargo build --locked --release -p better-matrix-desktop" >&2
+  exit 1
+fi
+
+mkdir -p dist/out
+work=$(mktemp -d dist/flatpak.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+app="$work/app"
+share="$app/files/share"
+mkdir -p "$share/metainfo"
+
+# Cargo already built the executable. Describe the runtime without installing the SDK.
+cat > "$app/metadata" <<EOF
+[Application]
+name=$id
+runtime=org.gnome.Platform/$arch/$gnome
+sdk=org.gnome.Sdk/$arch/$gnome
+EOF
+
+install -Dm755 target/release/better-matrix "$app/files/bin/better-matrix"
+install -Dm644 LICENSE "$share/licenses/$id/LICENSE"
+
+# Flatpak exports icons named after the app ID. Keep the shared launcher and its matrix: handler.
+desktop-file-install --dir="$share/applications" --set-icon="$id" "packaging/linux/$id.desktop"
+install -Dm644 apps/desktop/assets/icon.svg "$share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 packaging/icons/better-matrix-256.png "$share/icons/hicolor/256x256/apps/$id.png"
+
+# Flatpak reads the version and icons from the compiled AppStream catalogue.
+pkgid=$(cargo pkgid --locked -p better-matrix-desktop)
+version=${pkgid##*@}
+metainfo="$share/metainfo/$id.metainfo.xml"
+sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%F)/" \
+  "packaging/linux/$id.metainfo.xml.in" > "$metainfo"
+appstreamcli validate --no-net "$metainfo"
+appstreamcli compose --no-net --prefix=/ --origin="$id" \
+  --data-dir="$share/app-info/xmls" --icons-dir="$share/app-info/icons/flatpak" "$app/files"
+
+# The camera opens V4L2 devices directly. Flatpak has no webcam-only device permission.
+flatpak build-finish --command=better-matrix \
+  --share=network --socket=wayland --socket=fallback-x11 --share=ipc \
+  --socket=pulseaudio --device=all \
+  --talk-name=org.freedesktop.secrets \
+  --talk-name=org.freedesktop.Notifications \
+  --talk-name=org.kde.StatusNotifierWatcher "$app"
+
+flatpak build-export "$work/repo" "$app" stable
+flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+  "$work/repo" "$work/$bundle" "$id" stable
+mv "$work/$bundle" dist/out/
+echo "Built dist/out/$bundle"

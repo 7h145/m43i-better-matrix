@@ -431,9 +431,10 @@ Date: 2026-11-22
   no panel tray. If a proxy hides KDED's bus name, the app cannot distinguish that case from a
   watcher with a built-in tray. Launching the app again reopens the window.
   The watcher must also list the unique D-Bus name Rune registered, with or without the default
-  `/StatusNotifierItem` path (which GNOME's AppIndicator extension joins with an `@`). We compare names directly because a proxy such as Flatpak's can
-  hide the process ID or report its own. The tray's Quit asks first during a call
-  ([0009](0009-calls.md)). Native quit and the General preference to quit on close use Rune's
+  `/StatusNotifierItem` path (which GNOME's AppIndicator extension joins with an `@`). We compare
+  names directly because a proxy such as Flatpak's can hide the process ID or report its own. The
+  tray's Quit asks first during a call ([0009](0009-calls.md)).
+  Native quit and the General preference to quit on close use Rune's
   orderly exit so the app can finish the latest settings save, stop the engine and release the
   instance.
 - **Toasts:** one at a time at the window's top right (`State::notice`), gone after six seconds

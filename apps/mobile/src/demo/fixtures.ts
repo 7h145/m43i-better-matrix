@@ -9,6 +9,7 @@ import type {
   AccountId,
   Attachment,
   CallInfo,
+  Caption,
   EditVersion,
   ImagePack,
   EventSource,
@@ -673,8 +674,14 @@ export const DEMO_BATCH = {
 export function batchEvents(): EngineEvent[] {
   const at = (minutes: number) => DEMO_DAY_MS + (9 * 60 + minutes) * 60_000;
 
-  const grace = (id: string, minutes: number, attachment: Attachment): Message => ({
+  const grace = (
+    id: string,
+    minutes: number,
+    attachment: Attachment,
+    caption?: Caption,
+  ): Message => ({
     ...blank(),
+    ...(caption ? { caption } : null),
     event_id: id,
     sender_id: GRACE,
     sender_name: 'Grace Hopper',
@@ -700,6 +707,10 @@ export function batchEvents(): EngineEvent[] {
         dimensions: [1024, 1024],
         size: 346_467,
       }),
+      {
+        body: 'The sidebar **before** the change',
+        html: 'The sidebar <strong>before</strong> the change',
+      },
     ),
     grace(
       DEMO_BATCH.second,
@@ -1495,6 +1506,17 @@ export function seedEvents(): EngineEvent[] {
   return [
     { type: 'Restoring', data: [] },
     ...accountEvents(ADA, 'Ada Lovelace', 'example.org', 'Password', work()),
+    {
+      type: 'Presence',
+      data: {
+        account: ADA,
+        people: [
+          { user_id: GRACE, presence: 'Online', status_message: '🎧 Writing release notes' },
+          { user_id: KAI, presence: 'Away', status_message: '🥪 Lunch' },
+          { user_id: ALAN, presence: 'Offline', status_message: null },
+        ],
+      },
+    },
     { type: 'Activity', data: { account: ADA, entries: demoActivity() } },
     {
       type: 'LinkPreview',

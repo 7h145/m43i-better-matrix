@@ -3847,6 +3847,37 @@ fn searching_the_interface_fonts_should_apply_the_first_match_on_enter() {
 }
 
 #[test]
+fn a_widened_font_search_should_show_the_match_enter_picks() {
+    const NAMES: [&str; 12] = [
+        "Sans A",
+        "Sans B",
+        "Sans C",
+        "Sans D",
+        "Sans E",
+        "Sans F",
+        "Sans G",
+        "Sans H",
+        "Sans I",
+        "Sans J",
+        "Sans K",
+        "Sans Mono",
+    ];
+    let mut rt = font_settings();
+    rt.state.fonts =
+        crate::state::FontList::Ready(NAMES.map(|name| crate::state::FontFamily { name, monospace: false }).into());
+    press(&mut rt, "select-interface-font");
+    for query in ["sans mono", "sans"] {
+        rt.update(|s, _| s.font_search = rune::TextEdit::new(query));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let default = rt.find("font-default").unwrap();
+    let first = rt.find("font-family-Sans A").expect("the first match is built");
+    assert!(first.1 > default.1, "the first match is scrolled out of view");
+}
+
+#[test]
 fn the_arrow_keys_should_choose_a_font_from_the_filtered_list() {
     let mut rt = font_settings();
     press(&mut rt, "select-interface-font");

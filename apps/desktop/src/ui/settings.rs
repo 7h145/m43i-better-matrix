@@ -906,6 +906,9 @@ fn font_options(s: &State, slot: FontSlot, window: [f32; 2], p: &Palette) -> El 
         let palette = *p;
         let names = std::rc::Rc::new(names);
         let keys = names.clone();
+        // Each search opens at its top, where the match Enter picks is: Rune would otherwise hold
+        // the rows in view in place.
+        let list_key = format!("font-list-{query}");
         // The slot and the search decide the rows: Rune needn't ask for every key again.
         let rows = col()
             .key("font-rows")
@@ -922,7 +925,7 @@ fn font_options(s: &State, slot: FontSlot, window: [f32; 2], p: &Palette) -> El 
                 },
             )
             .virtual_rows_version((slot, query));
-        col().key("font-list").w_full().h(height).scroll(ScrollSpec { stick_bottom: false }).child(rows)
+        col().key(list_key).w_full().h(height).scroll(ScrollSpec { stick_bottom: false }).child(rows)
     };
     let panel = super::components::popover_panel(p)
         .key("font-menu")

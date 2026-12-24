@@ -69,9 +69,10 @@ async fn availability(watcher: &Proxy<'_>, bus: &DBusProxy<'_>, item_name: &str)
 }
 
 fn registration(registered: &[String], item_name: &str) -> Seen {
-    // Some watchers append the default object path. A longer bus name isn't a match.
+    // Some watchers append the default object path, GNOME's AppIndicator extension (up to v65)
+    // after an "@". A longer bus name isn't a match.
     for item in registered {
-        if matches!(item.strip_prefix(item_name), Some("" | "/StatusNotifierItem")) {
+        if matches!(item.strip_prefix(item_name), Some("" | "/StatusNotifierItem" | "@/StatusNotifierItem")) {
             return Seen::Shown;
         }
     }
@@ -144,6 +145,11 @@ mod tests {
     fn the_watcher_may_append_the_default_object_path() {
         let items = [":1.4".into(), ":1.42/StatusNotifierItem".into()];
         assert_eq!(registration(&items, ":1.42"), Seen::Shown);
+    }
+
+    #[test]
+    fn gnomes_watcher_may_join_the_object_path_with_an_at_sign() {
+        assert_eq!(registration(&[":1.42@/StatusNotifierItem".into()], ":1.42"), Seen::Shown);
     }
 
     #[test]

@@ -49,7 +49,9 @@ appstreamcli compose --no-net --prefix=/ --origin="$id" \
   --data-dir="$share/app-info/xmls" --icons-dir="$share/app-info/icons/flatpak" "$app/files"
 
 # The camera opens V4L2 devices directly. Flatpak has no webcam-only device permission.
-flatpak build-finish --command=better-matrix \
+# From 1.12, instances of an app share their runtime folder, where a second launch finds the first
+# (two must never share the stores).
+flatpak build-finish --command=better-matrix --require-version=1.12.0 \
   --share=network --socket=wayland --socket=fallback-x11 --share=ipc \
   --socket=pulseaudio --device=all \
   --talk-name=org.freedesktop.secrets \

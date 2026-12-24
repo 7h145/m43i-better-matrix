@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Package the native Linux build from target/release. Run from the repository root.
+# Packages a Linux release build (target/release/better-matrix) as a Flatpak bundle, into dist/out
+# beside packaging/linux/package.sh's files. Needs flatpak, desktop-file-utils and AppStream with
+# compose; fetches nothing. Run it on the architecture it packages, from the repository root.
+#
+#   packaging/flatpak/package.sh <x86_64|aarch64> <version>
 set -euo pipefail
 
+arch="$1"
+version="$2"
 id=chat.bettermatrix.desktop
-arch=$(flatpak --default-arch)
 gnome=51
 bundle="better-matrix-linux-$arch.flatpak"
 
@@ -36,8 +41,6 @@ install -Dm644 apps/desktop/assets/icon.svg "$share/icons/hicolor/scalable/apps/
 install -Dm644 packaging/icons/better-matrix-256.png "$share/icons/hicolor/256x256/apps/$id.png"
 
 # Flatpak reads the version and icons from the compiled AppStream catalogue.
-pkgid=$(cargo pkgid --locked -p better-matrix-desktop)
-version=${pkgid##*@}
 metainfo="$share/metainfo/$id.metainfo.xml"
 sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%F)/" \
   "packaging/linux/$id.metainfo.xml.in" > "$metainfo"

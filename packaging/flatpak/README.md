@@ -1,7 +1,9 @@
-# Build and try a Flatpak
+# Build and try the Flatpak
 
-This bundles the Linux desktop app you build here. GNOME Platform 51 supplies the libraries at
-run time, including WebKitGTK for room widgets. You don't need the GNOME SDK or Flatpak Builder.
+Each release carries this bundle, made by the same script; the [README](../../README.md#linux)
+has the line that installs it. Here is how to make one from your own build. GNOME Platform 51
+supplies the libraries at run time, including WebKitGTK for room widgets. You don't need the
+GNOME SDK or Flatpak Builder.
 
 ## Build the bundle
 
@@ -18,7 +20,7 @@ From the repository root, build for the machine you're on:
 
 ```sh
 cargo build --locked --release -p better-matrix-desktop
-packaging/flatpak/package.sh
+packaging/flatpak/package.sh "$(uname -m)" "$(cargo pkgid -p better-matrix-desktop | sed 's/.*[@#]//')"
 ```
 
 The script packages `target/release/better-matrix` as `dist/out/better-matrix-linux-<arch>.flatpak`.
@@ -26,9 +28,8 @@ It doesn't install anything. If you change the app, run both commands again.
 
 ## Before you sign in
 
-**Use a test account you haven't used in the native desktop app.** The two installs keep
-separate databases but use the same [keyring](../../README.md#session-secrets) entries for a
-given Matrix account. Signing in or out in one can overwrite or remove the other's credentials.
+The Flatpak keeps its database and its [keyring](../../README.md#session-secrets) entries apart from
+a native install's, so you can sign in to the same accounts in both.
 
 The app needs an unlocked Secret Service keyring. It can ask the service for more than just its
 own secrets. For calls, PulseAudio allows playback and recording. The app opens webcams directly
@@ -60,6 +61,7 @@ On KDE Plasma without a system tray widget, Better Matrix may keep running after
 the window. Launch Better Matrix again to reopen it. To quit when you close the window, go to
 **Settings → General** and turn off **Keep running in the system tray**.
 
-To update, quit the app and install the new bundle with the same command. Flathub supplies the
-runtime, not updates to this local build. To remove the app, sign out, quit and run
+To update, quit the app and install the new bundle with the same command. When a newer release is
+out, the app's update icon offers the command that installs it. Flathub supplies the runtime,
+not updates to the app. To remove the app, sign out, quit and run
 `flatpak uninstall --user chat.bettermatrix.desktop`. This leaves the app's local data in place.

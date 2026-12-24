@@ -105,8 +105,9 @@ fn pacman_packages(local: &Path) -> Vec<String> {
 impl Method {
     /// A Flatpak first: its sandbox says so itself. Then an AppImage: it runs as itself even
     /// where a package is installed too. Its runtime's variables count only when this executable
-    /// is inside the mounted image, not inherited from another AppImage that started it. A package counts only when the running binary is the
-    /// one it installed, and not on ostree systems, whose packages rpm-ostree layers.
+    /// is inside the mounted image, not inherited from another AppImage that started it. A
+    /// package counts only when the running binary is the one it installed, and not on ostree
+    /// systems, whose packages rpm-ostree layers.
     pub fn detect(facts: &Facts) -> Self {
         if let Some(info) = &facts.flatpak {
             let path = info.lines().find_map(|line| line.strip_prefix("app-path="));

@@ -906,16 +906,22 @@ fn font_options(s: &State, slot: FontSlot, window: [f32; 2], p: &Palette) -> El 
         let palette = *p;
         let names = std::rc::Rc::new(names);
         let keys = names.clone();
-        let rows = col().key("font-rows").w_full().growth(rune::GrowthSpec::default()).virtual_rows(
-            names.len(),
-            ROW,
-            move |_: &State, i| Cow::Owned(font_key(keys[i])),
-            move |s: &State, i| {
-                let name = names[i];
-                select_option(name, None, slot.chosen(&s.settings) == Some(name), &palette)
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.choose_font(slot, Some(name), tx))
-            },
-        );
+        // The slot and the search decide the rows: Rune needn't ask for every key again.
+        let rows = col()
+            .key("font-rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                names.len(),
+                ROW,
+                move |_: &State, i| Cow::Owned(font_key(keys[i])),
+                move |s: &State, i| {
+                    let name = names[i];
+                    select_option(name, None, slot.chosen(&s.settings) == Some(name), &palette)
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.choose_font(slot, Some(name), tx))
+                },
+            )
+            .virtual_rows_version((slot, query));
         col().key("font-list").w_full().h(height).scroll(ScrollSpec { stick_bottom: false }).child(rows)
     };
     let panel = super::components::popover_panel(p)

@@ -206,7 +206,7 @@ impl Default for Zoom {
 
 /// Rune uses the interface family for ordinary text and the monospace family for code,
 /// recovery keys and the sign-in backdrop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontSlot {
     Interface,
     Monospace,

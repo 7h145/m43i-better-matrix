@@ -617,12 +617,16 @@ Date: 2026-11-22
     controls in the bar's zoomed height. Empty space there drags the window, including on
     the sign-in and restoring screens.
 - **Shortcuts** (`state::shortcuts`): one table, `Shortcut`, of window-wide commands, each with
-  a command ID and its keys (Ctrl+K search, Ctrl+F search in the open chat; Command on macOS).
-  Rune's `Keymap` (`App::keymap`) matches them before the focused field edits, so they work
-  from the composer; the view's root handles each ID (`El::on_action_id`) and runs it only on
-  the chat screen with an account and no dialog or preview open, else the keys go on to the
-  focused element. Hints beside what a shortcut opens take its label from the keymap. Closing
-  one layer with Escape and stepping the preview stay in `on_key`, after the focused element.
+  a command ID and its keys. Rune's `Keymap` matches them before the focused field edits, so
+  they work from the composer. The view's root handles each ID (`El::on_action_id`) unless
+  a dialog or preview is open. Closing one layer with Escape and stepping the preview stay
+  in `on_key`, after the focused element.
+  - Ctrl+K searches and Ctrl+F searches in the open chat (Command on macOS). Both need an
+    account and the main window's chat screen. Hints take their labels from the keymap.
+  - On Linux and Windows, Ctrl+Q asks to quit the whole app, even from a room window. An
+    accidental keypress would stop notifications, so the dialog starts on Cancel and only
+    an explicit confirmation quits. During a call the same dialog warns that quitting leaves
+    it. Tray Quit, closing the window and macOS ⌘Q keep their own rules ([0009](0009-calls.md)).
 - **Dev runs:** `turbo.json` passes the desktop session through (`globalPassThroughEnv`:
   display, `XDG_*`, D-Bus, locale, cursor, `HYPRLAND_INSTANCE_SIGNATURE`) so the app runs as a
   native Wayland client and can ask Hyprland to focus a window on another workspace.

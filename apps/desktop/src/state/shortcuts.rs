@@ -3,7 +3,7 @@
 
 use rune::{KeyContext, Keymap};
 
-use super::{Screen, State};
+use super::{Modal, Screen, State};
 
 /// A window-wide command the keymap binds to keys. Its handler sits on the view's root, so it
 /// runs wherever focus is, a text field included, unless a modal holds focus.
@@ -13,9 +13,15 @@ pub enum Shortcut {
     Search,
     /// Opens the search limited to the open chat.
     FindInChat,
+    /// Asks before quitting the entire app, even when closing would leave it in the tray.
+    Quit,
 }
 
 impl Shortcut {
+    // macOS handles ⌘Q through its application menu.
+    #[cfg(not(target_os = "macos"))]
+    pub const ALL: [Shortcut; 3] = [Shortcut::Search, Shortcut::FindInChat, Shortcut::Quit];
+    #[cfg(target_os = "macos")]
     pub const ALL: [Shortcut; 2] = [Shortcut::Search, Shortcut::FindInChat];
 
     /// The command ID the keymap and the view's handlers share.
@@ -23,6 +29,7 @@ impl Shortcut {
         match self {
             Shortcut::Search => "app.search",
             Shortcut::FindInChat => "chat.find",
+            Shortcut::Quit => "app.quit",
         }
     }
 
@@ -32,6 +39,7 @@ impl Shortcut {
         match self {
             Shortcut::Search => "mod+k",
             Shortcut::FindInChat => "mod+f",
+            Shortcut::Quit => "ctrl+q",
         }
     }
 
@@ -51,16 +59,17 @@ pub fn keymap() -> Keymap {
 impl State {
     /// Runs `shortcut` if it applies now; false lets its keys go on to the focused element.
     pub fn shortcut(&mut self, shortcut: Shortcut) -> bool {
-        // A room window has no search of its own (ADR 0005): its keys go on to the focused element.
-        if self.screen() != Screen::Chat
-            || self.nav.account.is_none()
-            || self.in_room_window()
-            || self.modal.is_some()
-            || self.preview.is_some()
-        {
+        if self.modal.is_some() || self.preview.is_some() {
             return false;
         }
         match shortcut {
+            Shortcut::Quit => {
+                self.close_popover();
+                self.modal = Some(Modal::Quit);
+                self.dialog_here();
+            }
+            // Only the main window has search, and only after sign-in.
+            _ if self.in_room_window() || self.screen() != Screen::Chat || self.nav.account.is_none() => return false,
             Shortcut::Search => self.open_search(),
             Shortcut::FindInChat => self.search_in_chat(),
         }

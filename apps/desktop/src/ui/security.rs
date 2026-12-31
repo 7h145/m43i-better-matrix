@@ -42,6 +42,7 @@ pub fn dialog_for(modal: &Modal, p: &Palette) -> Option<El> {
         | Modal::Theme(_)
         | Modal::SignIn
         | Modal::Confirm(_)
+        | Modal::Quit
         | Modal::Invite { .. }
         | Modal::Invitation { .. }
         | Modal::PublicRooms { .. }

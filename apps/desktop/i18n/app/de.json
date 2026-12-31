@@ -56,6 +56,8 @@
   "call.decline": "Ablehnen",
   "call.declined": "Der Anruf wurde abgelehnt.",
   "call.keep_awake": "Better Matrix ist in einem Anruf",
+  "quit.title": "Möchtest du Better Matrix wirklich beenden?",
+  "quit.action": "Beenden",
   "quit.call_title": "Better Matrix beenden?",
   "quit.call_body": "Du bist in einem Anruf. Beim Beenden verlässt du ihn.",
   "quit.leave_and_quit": "Anruf verlassen und beenden",

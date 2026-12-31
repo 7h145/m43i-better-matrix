@@ -72,8 +72,9 @@ the room's main alias, else its ID), or showing the link as a QR code (`Shared`,
 words or its file go to another app (`State::share_message`). Not the share menu.
 
 **Shortcut**
-: A window-wide command bound to keys (`Shortcut`: Ctrl+K search, Ctrl+F search in the chat),
-one table read by Rune's keymap and by hints showing the keys. See [ADR 0005](adr/0005-navigation-and-settings.md).
+: A window-wide command bound to keys (`Shortcut`): Ctrl+K for search, Ctrl+F to search in
+the chat, Ctrl+Q to ask before quitting on Linux and Windows. Rune's keymap and the hints
+showing the keys read one table. See [ADR 0005](adr/0005-navigation-and-settings.md).
 
 **Space**
 : A Matrix room that groups other rooms and subspaces. Its scope lists its rooms (subspaces

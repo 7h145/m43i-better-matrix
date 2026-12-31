@@ -1,4 +1,4 @@
-//! The confirmation dialog for actions that can't be undone.
+//! Confirmation dialogs for quitting and for actions that can't be undone.
 
 use rune::{El, col, text};
 
@@ -7,6 +7,30 @@ use super::theme::{Palette, font};
 use crate::i18n::{t, tf};
 use crate::state::{Confirm, State};
 use matrix_core::Moderation;
+
+/// The keyboard shortcut always has a window. Ask here even when the system has no alert
+/// helper, and show whether quitting would leave a call as that changes.
+pub fn quit(in_call: bool, p: &Palette) -> El {
+    let (title, body, action) = if in_call {
+        let warning = text(t!("quit.call_body")).font(font::BODY).color(p.text_muted).wrap();
+        (t!("quit.call_title"), warning, t!("quit.leave_and_quit"))
+    } else {
+        (t!("quit.title"), rune::el(), t!("quit.action"))
+    };
+    dialog(
+        "quit-dialog",
+        title,
+        body,
+        vec![
+            button(t!("common.cancel"), ButtonKind::Secondary, true, p)
+                .key("quit-cancel")
+                .autofocus()
+                .on_press(State::close_modal),
+            button(action, ButtonKind::Danger, true, p).key("quit-confirm").on_press(State::confirm_quit),
+        ],
+        p,
+    )
+}
 
 /// Title, explanation and confirm-button label for each confirmable action.
 fn wording(confirm: &Confirm) -> (String, String, &'static str) {

@@ -44,7 +44,9 @@ Date: 2026-11-16
   the call goes on. With no tray to close to (none shows, and showing one fails), closing quits,
   so it asks. macOS asks on the main thread, as `NSAlert` must; elsewhere the dialog (zenity or
   kdialog on Linux) waits on a worker, which quits once the user agrees. With no dialog to show,
-  the app quits as asked. The hang-up stays after the loop (`EngineStopped::wait`) rather than in
+  the app quits as asked. Ctrl+Q always has a window, so its [in-app confirmation](0005-navigation-and-settings.md)
+  shows the call warning itself, even without a system alert helper. Confirming quits without
+  a second prompt. The hang-up stays after the loop (`EngineStopped::wait`) rather than in
   Rune's `App::on_quit_cleanup`: the state, and with it the engine's handle, must be gone
   before the engine stops, which happens only once the loop has ended.
   Calling a person goes through the direct chat with them alone: never a group chat they're in, nor

@@ -56,6 +56,8 @@
   "call.decline": "Refuser",
   "call.declined": "L'appel a été refusé.",
   "call.keep_awake": "Better Matrix est en communication",
+  "quit.title": "Voulez-vous vraiment quitter Better Matrix ?",
+  "quit.action": "Quitter",
   "quit.call_title": "Quitter Better Matrix ?",
   "quit.call_body": "Vous êtes en communication. Quitter vous en fait sortir.",
   "quit.leave_and_quit": "Raccrocher et quitter",

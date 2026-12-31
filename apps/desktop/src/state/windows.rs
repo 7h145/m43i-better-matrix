@@ -120,6 +120,7 @@ struct RoomWindow {
     key: String,
     /// The title it shows, as last set.
     title: String,
+    keymap_installed: bool,
 }
 
 /// What a window's poll asks of Rune for the app.
@@ -415,7 +416,7 @@ impl State {
         self.conversation_seen(&account, room_id);
         self.windows.stashed.insert(key.clone(), own);
         self.windows.fresh.insert(key.clone());
-        self.windows.open.push(RoomWindow { key: key.clone(), title: title.clone() });
+        self.windows.open.push(RoomWindow { key: key.clone(), title: title.clone(), keymap_installed: false });
         self.windows.requests.push(WindowRequest::Open { key, title });
         if self.active_room_id() == Some(room_id) {
             self.show_overview();
@@ -525,9 +526,14 @@ impl State {
             return;
         };
         let title = self.settings.room_name(room).into_owned();
-        if let Some(window) = self.windows.open.iter_mut().find(|window| window.key == key)
-            && window.title != title
-        {
+        let Some(window) = self.windows.open.iter_mut().find(|window| window.key == key) else { return };
+        // SharedWindowSpec doesn't inherit the main window's keymap. Install it once, not
+        // on every poll: replacing a keymap cancels pending keystrokes.
+        if !window.keymap_installed {
+            tx.set_keymap(super::shortcuts::keymap());
+            window.keymap_installed = true;
+        }
+        if window.title != title {
             tx.set_title(title.clone());
             window.title = title;
         }

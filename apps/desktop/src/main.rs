@@ -1067,6 +1067,14 @@ fn spec() -> AppSpec<State> {
                 demo::seed(s);
                 s.toggle_room_menu("!dm-grace:example.org", None);
             }),
+            ("demo-quit", |s| {
+                demo::seed(s);
+                s.shortcut(state::Shortcut::Quit);
+            }),
+            ("demo-quit-call", |s| {
+                demo::call(s, false);
+                s.shortcut(state::Shortcut::Quit);
+            }),
             ("demo-leave", |s| {
                 demo::seed(s);
                 s.ask_to_leave("!lab:example.org");
@@ -1126,7 +1134,7 @@ fn room_window(key: String, title: String) -> rune::SharedWindowSpec<State> {
 /// The main window uses its top bar as the macOS titlebar. Each window's own state moves into
 /// the shared state for its turns, and out after. The tray settles at the end of every turn.
 fn main_window() -> App<State> {
-    let app = App::new(spec());
+    let app = App::new(spec()).keymap(state::shortcuts::keymap());
     // AppSpec takes static defaults. Apply the saved names once the state exists.
     app.handle().update(|s, tx| {
         if s.settings.interface_font.is_some() || s.settings.monospace_font.is_some() {
@@ -1211,7 +1219,6 @@ fn run_app() {
     // native window made shows the count again.
     let taskbar = platform::Taskbar::default();
     let app = main_window()
-        .keymap(state::shortcuts::keymap())
         .on_focus(|s, focused, _| s.focus_changed(focused))
         .on_visibility(|s, visible, _| s.visibility_changed(visible))
         .on_power(|s, event, _| s.power_changed(event))
@@ -3381,6 +3388,75 @@ mod tests {
             f(window)
         })
         .unwrap_or_else(|| panic!("no room window"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod quit_shortcut {
+        use super::*;
+        use rune::{Mods, el::Shell};
+
+        fn ctrl_q(rt: &mut Runtime<State>) {
+            rt.key(KeyEvent { key: Key::Command('q'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
+            rt.frame(1.0 / 60.0);
+        }
+
+        #[test]
+        fn an_accidental_ctrl_q_should_offer_cancel_and_keep_the_draft() {
+            let mut rt = windowed(|s| demo::typing(s, "half written"));
+            rt.click("composer");
+            ctrl_q(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("quit-cancel")));
+            ctrl_q(&mut rt);
+            press(&mut rt, "quit-cancel");
+            assert!(rt.state.modal.is_none());
+            assert_eq!(rt.state.composer.edit.text, "half written");
+            assert_eq!(rt.take_shell_request(), None);
+        }
+
+        #[test]
+        fn escape_should_cancel_and_the_next_ctrl_q_should_ask_again() {
+            let mut rt = windowed(demo::seed);
+            ctrl_q(&mut rt);
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.modal.is_none());
+            ctrl_q(&mut rt);
+            assert_eq!(rt.take_shell_request(), None);
+            press(&mut rt, "quit-confirm");
+            assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+        }
+
+        #[test]
+        fn ctrl_q_should_work_while_waiting_for_the_keychain() {
+            let mut rt = windowed(|s| s.secret_storage = state::SecretStorage::Checking);
+            ctrl_q(&mut rt);
+            press(&mut rt, "quit-cancel");
+            assert!(rt.find("restoring").is_some());
+            assert_eq!(rt.take_shell_request(), None);
+        }
+
+        #[test]
+        fn ctrl_q_during_a_call_should_warn_once() {
+            let mut rt = windowed(|s| demo::call(s, false));
+            ctrl_q(&mut rt);
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Leave call and quit")));
+            assert_eq!(rt.take_shell_request(), None);
+            press(&mut rt, "quit-confirm");
+            assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+        }
+
+        #[test]
+        fn ctrl_q_in_a_room_window_should_ask_there() {
+            let mut rt = windowed(demo::seed);
+            rt.state.open_room_window(LAB);
+            rt.frame(0.0);
+            in_room_window(&mut rt, |window| {
+                ctrl_q(window);
+                assert!(window.find("quit-dialog").is_some());
+                press(window, "quit-cancel");
+            });
+            assert!(rt.state.modal.is_none());
+        }
     }
 
     fn open_from_sidebar(rt: &mut Runtime<State>, room: &str) {

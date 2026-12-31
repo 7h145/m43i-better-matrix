@@ -613,6 +613,8 @@ pub enum Modal {
     EditHistory(Box<EditHistory>),
     /// "Are you sure?" before something that can't be undone.
     Confirm(Confirm),
+    /// Quit from the keyboard, including when no call is active.
+    Quit,
     /// Verifying this session with another of the user's sessions, or another person (`with`).
     Verification {
         account: AccountId,
@@ -3086,6 +3088,13 @@ impl State {
         });
         for command in self.receipts.flush() {
             self.dispatch(command, Purpose::Read);
+        }
+    }
+
+    /// The shortcut's in-window dialog already warns about the call. Don't ask twice.
+    pub fn confirm_quit(&mut self, tx: &mut Tx) {
+        if matches!(self.modal_here(), Some(Modal::Quit)) {
+            tx.quit();
         }
     }
 

@@ -118,10 +118,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 restoring(&p)
             };
             root = root.child(base.child(backdrop::behind(s, front, p.dark, &p)));
-            if matches!(s.modal_here(), Some(Modal::Quit)) {
-                root = root.child(modal_layer(confirm::quit(false, &p), window, None, true));
-            }
-            return root;
+            return with_exit_prompt(root, s, window, &p);
         }
         SecretStorage::Secure(None) => None,
         SecretStorage::Secure(Some(dir)) => Some(tf!("secrets.leftovers", path = dir.display())),
@@ -309,7 +306,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         Some(Modal::Theme(editor)) => Some(themes::editor(s, editor, &p)),
         Some(Modal::Confirm(action)) => Some(confirm::confirm(action, &p)),
-        Some(Modal::Quit) => Some(confirm::quit(s.call.is_some(), &p)),
         Some(Modal::Report(form)) => Some(safety::report(form, &p)),
         Some(Modal::Source(view)) => Some(developer::source(view, &p)),
         Some(Modal::WidgetPrompt(_)) => s.widget_prompt().map(|prompt| match prompt {
@@ -397,7 +393,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &p,
             ))
         });
-        root = root.child(modal_layer(dialog, window, behind, !editing).children(dialog_corner));
+        root = root.child(
+            modal_layer("modal-layer", State::close_modal)
+                .children(behind)
+                // A stray press beside the theme editor would lose a theme half made.
+                .child(settings::backdrop(!editing))
+                .child(fit_dialog(dialog, window))
+                .children(dialog_corner),
+        );
     }
     if let Some(select) = select {
         root = root.child(scrim()).child(select);
@@ -416,29 +419,28 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let (Some(drag), Some(account)) = (&s.dragging, account) {
         root = root.child(sidebar::drag_ghost(s, drag, account, &p));
     }
-    root
+    with_exit_prompt(root, s, window, &p)
+}
+
+/// A quit request can arrive over another dialog. Preserve the form and its owner.
+fn with_exit_prompt(root: El, s: &State, window: [f32; 2], p: &Palette) -> El {
+    let Some(prompt) = s.exit_prompt else { return root };
+    let dialog = confirm::exit(prompt, s.call.is_some(), p);
+    root.child(
+        modal_layer("exit-layer", State::cancel_exit)
+            .child(settings::backdrop(false).key("exit-backdrop").on_press(State::cancel_exit))
+            .child(fit_dialog(dialog, window)),
+    )
+}
+
+fn modal_layer(key: &'static str, dismiss: fn(&mut State)) -> El {
+    el().key(key).absolute(0.0, 0.0).w_full().h_full().center().modal(false, dismiss)
 }
 
 /// A dialog stays inside the window, its content scrolling when the window is short.
-fn modal_layer(dialog: El, window: [f32; 2], behind: Option<El>, dismiss_on_backdrop: bool) -> El {
-    el().key("modal-layer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .modal(false, State::close_modal)
-        .children(behind)
-        // A stray press beside the theme editor would lose a theme half made: only its
-        // own Cancel, close button and Escape close it.
-        .child(settings::backdrop(dismiss_on_backdrop))
-        // A press inside the dialog that nothing in it takes stays there, rather than
-        // reaching the backdrop behind and closing it.
-        .child(
-            dialog
-                .max_w((window[0] - 16.0).max(280.0))
-                .max_h((window[1] - 48.0).max(200.0))
-                .on_press(|_: &mut State| {}),
-        )
+/// Keep a press inside the dialog from reaching the backdrop.
+fn fit_dialog(dialog: El, window: [f32; 2]) -> El {
+    dialog.max_w((window[0] - 16.0).max(280.0)).max_h((window[1] - 48.0).max(200.0)).on_press(|_: &mut State| {})
 }
 
 /// The launch screen while saved accounts are signed back in.

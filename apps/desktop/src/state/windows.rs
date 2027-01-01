@@ -36,6 +36,7 @@ pub struct WindowState {
     composer: Composer,
     thread_composer: Composer,
     popover: Option<Popover>,
+    exit_prompt: Option<super::ExitPrompt>,
     side: Option<SidePanel>,
     side_loaded: Option<(AccountId, String, SidePanel)>,
     member_search: TextEdit,
@@ -72,6 +73,7 @@ impl WindowState {
         swap(&mut self.composer, &mut s.composer);
         swap(&mut self.thread_composer, &mut s.thread_composer);
         swap(&mut self.popover, &mut s.popover);
+        swap(&mut self.exit_prompt, &mut s.exit_prompt);
         swap(&mut self.side, &mut s.side);
         swap(&mut self.side_loaded, &mut s.side_loaded);
         swap(&mut self.member_search, &mut s.member_search);

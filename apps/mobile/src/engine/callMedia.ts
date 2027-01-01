@@ -6,6 +6,8 @@ import { useSyncExternalStore } from 'react';
 
 import type { EventSubscription } from 'expo';
 import { type AudioRoute, CallMedia } from '../../modules/call-media';
+import { type CallCue, callWave } from './callSounds';
+import { callVideo, isCalling, otherCaller } from '../state/callView';
 import type { Store } from '../state/store';
 
 /** What the user allowed for a call. */
@@ -63,7 +65,13 @@ export function prepareCallMedia(): void {
 
   registerCamera({
     cameras: () => media.cameras(),
-    start: (device) => media.startCamera(device),
+    start: (device) => {
+      const names = media.cameras();
+      media.startCamera(device);
+      camera = device && names.includes(device) ? device : (names[0] ?? null);
+
+      for (const listener of cameraListeners) listener();
+    },
     stop: () => media.stopCamera(),
   });
 }
@@ -87,14 +95,20 @@ const listeners = new Set<() => void>();
 
 let watching: EventSubscription | null = null;
 
-/**
- * The route a call starts on, or `null` to leave the system's: a headset when one is there, else
- * the loudspeaker for video and the earpiece for voice.
- */
-export function startRoute(routes: readonly AudioRoute[], video: boolean): string | null {
-  if (routes.some((route) => route.kind === 'headset')) return null;
+/** Pick the initial route once. A headset already playing takes precedence over other
+ * connected headsets. A tablet may only have a loudspeaker. */
+export function startRoute(
+  routes: readonly AudioRoute[],
+  video: boolean,
+  current: string | null = null,
+): string | null {
+  const headset =
+    routes.find((route) => route.kind === 'headset' && route.id === current) ??
+    routes.find((route) => route.kind === 'headset');
 
-  return video ? 'speaker' : 'phone';
+  const builtin = routes.find((route) => route.kind === (video ? 'speaker' : 'phone'));
+
+  return headset?.id ?? builtin?.id ?? routes[0]?.id ?? null;
 }
 
 /** Whether two readings of the routes are the same, so the stage needn't hear of it. */
@@ -132,35 +146,104 @@ export function setCallAudio(active: boolean, video: boolean): void {
   if (!active || !CallMedia) return;
 
   watching = CallMedia.addListener('onAudioRoute', refreshRoutes);
-  const start = startRoute(CallMedia.audioRoutes(), video);
+  const current = CallMedia.audioRoute();
+  const start = startRoute(CallMedia.audioRoutes(), video, current);
 
-  if (start !== null) CallMedia.setAudioRoute(start);
+  // The speaker reading can still describe the previous session during activation.
+  // Request its override even when the phone already reports the loudspeaker.
+  if (start !== null && (start === 'speaker' || start !== current)) CallMedia.setAudioRoute(start);
   refreshRoutes();
 }
 
-/**
- * Follows the store's call with the phone's call audio (`set`), with a screen up or not: a call
- * answered on CallKit with no screen still starts on the loudspeaker when it is a video call.
- * Only a call starting or ending changes the route, not its camera.
- */
+/** Choose an output only when a new call starts. Cues follow the call even over chat or
+ * with the stage closed and never reselect the device. */
 export function installCallAudio(
-  store: Pick<Store, 'getState' | 'subscribe'>,
+  store: Pick<Store, 'getState' | 'subscribe' | 'update'>,
   set: (active: boolean, video: boolean) => void = setCallAudio,
+  play: ((cue: CallCue | null) => void) | undefined = CallMedia?.playCallCue
+    ? (cue) => CallMedia?.playCallCue(cue ? callWave(cue) : null)
+    : undefined,
 ): () => void {
-  let inCall: boolean | null = null;
+  let call: number | null | undefined;
+  let answered = false;
+  let pulse: ReturnType<typeof setInterval> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+
+  const stopCalling = () => {
+    if (pulse === undefined) return;
+    clearInterval(pulse);
+    pulse = undefined;
+    play?.(null);
+  };
 
   const follow = () => {
-    const current = store.getState().call.current;
-    const now = current !== null;
+    const state = store.getState();
+    const { current } = state.call;
+    const id = current?.call ?? null;
+    const sound = state.settings.ringSound ? play : undefined;
 
-    if (now === inCall) return;
-    inCall = now;
-    set(now, current?.video ?? false);
+    if (id !== call) {
+      const ending = call != null && !current;
+      stopCalling();
+      clearTimeout(expiry);
+      expiry = undefined;
+
+      call = id;
+      answered = false;
+
+      // Hand off both operations now. The phone finishes the cue and releases its
+      // route even when React Native suspends JavaScript timers in the background.
+      if (ending) sound?.('hangup');
+      set(current !== null, current !== null && callVideo(current));
+    }
+
+    if (!current) return;
+
+    // A MatrixRTC ring lasts 30 seconds from joining the room. Continue waiting
+    // quietly after that, even if the stage was closed or the sounds were muted.
+    const calling = isCalling(state.call);
+
+    if (!calling && expiry !== undefined) {
+      clearTimeout(expiry);
+      expiry = undefined;
+    }
+
+    if (calling && current.phase === 'Connected' && expiry === undefined) {
+      expiry = setTimeout(() => {
+        store.update((s) =>
+          s.call.dialing?.call === id ? { ...s, call: { ...s.call, dialing: null } } : s,
+        );
+      }, 30_000);
+    }
+
+    if (sound && calling && !answered) {
+      if (pulse === undefined) {
+        sound('calling');
+        pulse = setInterval(() => sound('calling'), 4000);
+      }
+
+      return;
+    }
+
+    stopCalling();
+
+    // Joining a MatrixRTC server alone isn't a pickup. Reconnecting isn't another one.
+    if (!answered && current.phase === 'Connected' && otherCaller(current)) {
+      answered = true;
+      sound?.('pickup');
+    }
   };
 
   follow();
+  const unsubscribe = store.subscribe(follow);
 
-  return store.subscribe(follow);
+  return () => {
+    unsubscribe();
+    clearTimeout(expiry);
+    stopCalling();
+
+    if (call != null) set(false, false);
+  };
 }
 
 /** Plays the call on the route `id`. */
@@ -193,4 +276,21 @@ export function canRouteAudio(): boolean {
 /** The cameras the phone has, for switching. */
 export function cameraNames(): string[] {
   return CallMedia?.cameras() ?? [];
+}
+
+/** The last camera the engine opened. Switching can keep the same preview video ID. */
+let camera: string | null = null;
+
+const cameraListeners = new Set<() => void>();
+
+export const currentCamera = () => camera;
+
+function watchCamera(listener: () => void): () => void {
+  cameraListeners.add(listener);
+
+  return () => cameraListeners.delete(listener);
+}
+
+export function useCamera(): string | null {
+  return useSyncExternalStore(watchCamera, currentCamera);
 }

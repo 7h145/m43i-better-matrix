@@ -41,7 +41,12 @@ class CallMediaModule : Module() {
 
     OnDestroy {
       camera.stop()
+      audio.close()
       stopObserving()
+    }
+
+    Function("playCallCue") { wave: ByteArray? ->
+      audio.playCue(wave)
     }
 
     Function("prepare") {

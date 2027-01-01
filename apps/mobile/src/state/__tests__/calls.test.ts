@@ -1,7 +1,7 @@
 import { detachedEngine } from '@better-matrix/matrix-native/client';
 import type { CallInfo, Command, IncomingCall } from '@better-matrix/matrix-native/types';
 
-import type { CallPermissions } from '../../engine/callMedia';
+import { type CallPermissions, installCallAudio } from '../../engine/callMedia';
 import {
   answerCall,
   callEffect,
@@ -18,6 +18,8 @@ import {
   toggleCamera,
   toggleMicrophone,
 } from '../actions/calls';
+import { roomSummary, summary, GRACE } from '../../test/fixtures';
+import { isCalling } from '../callView';
 import { camera } from '../callLayout';
 import { Store } from '../store';
 
@@ -78,6 +80,135 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 beforeEach(() => {
   known = { microphone: true, camera: true };
   asked = { microphone: true, camera: true };
+});
+
+describe('outgoing calls', () => {
+  function chat(participants: string[] = [], via: CallInfo['via'] = 'Rtc') {
+    const data = setup();
+
+    const room = {
+      ...roomSummary('!r', 'Grace', 'Direct'),
+      dm_users: [GRACE],
+      call: { via, participants },
+    };
+
+    data.engine.emit({ type: 'AccountAdded', data: summary(ADA) });
+    data.engine.emit({
+      type: 'RoomsUpdated',
+      data: { account: ADA, list: { rooms: [room], spaces: [], invitations: [] } },
+    });
+
+    return data;
+  }
+
+  it('should wait for a person after joining the server, only until they first arrive', () => {
+    const { store, engine } = chat();
+    void startCall(store, ADA, '!r', true, access);
+    engine.emit({ type: 'CallUpdated', data: call({ phase: 'Connecting' }) });
+    expect(isCalling(store.getState().call)).toBe(true);
+    engine.emit({ type: 'CallUpdated', data: call() });
+    expect(isCalling(store.getState().call)).toBe(true);
+
+    const participant = {
+      key: GRACE,
+      person: ring.caller,
+      camera: null,
+      screen: null,
+      muted: false,
+    };
+
+    engine.emit({ type: 'CallUpdated', data: call({ participants: [participant] }) });
+    expect(isCalling(store.getState().call)).toBe(false);
+    engine.emit({ type: 'CallUpdated', data: call() });
+    expect(isCalling(store.getState().call)).toBe(false);
+  });
+
+  it('should show and sound the outgoing call when startup discovery switches Direct to MatrixRTC', async () => {
+    const { store, engine } = chat([], 'Direct');
+    const play = jest.fn();
+    const stop = installCallAudio(store, jest.fn(), play);
+
+    try {
+      void startCall(store, ADA, '!r', true, access);
+      engine.emit({ type: 'CallUpdated', data: call({ phase: 'Connecting' }) });
+      await flush();
+      expect(isCalling(store.getState().call)).toBe(true);
+      engine.emit({ type: 'CallUpdated', data: call() });
+      await flush();
+      expect(isCalling(store.getState().call)).toBe(true);
+      expect(play.mock.calls).toEqual([['calling']]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('two taps during discovery should start one invitation and keep its calling tone', async () => {
+    const { store, engine, sent, finish } = chat([], 'Direct');
+    const play = jest.fn();
+    const stop = installCallAudio(store, jest.fn(), play);
+
+    try {
+      const first = startCall(store, ADA, '!r', true, access);
+      finish(sent[0]!.request);
+      await first;
+      void startCall(store, ADA, '!r', true, access);
+      expect(sent).toHaveLength(1);
+      engine.emit({ type: 'CallUpdated', data: call({ phase: 'Connecting' }) });
+      await flush();
+      engine.emit({ type: 'CallUpdated', data: call() });
+      await flush();
+      expect(isCalling(store.getState().call)).toBe(true);
+      expect(play.mock.calls).toEqual([['calling']]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('a call ending before its first update should allow an immediate retry', () => {
+    const { store, engine, sent } = chat();
+    void startCall(store, ADA, '!r', true, access);
+    engine.emit({
+      type: 'CallEnded',
+      data: {
+        account: ADA,
+        room_id: '!r',
+        call: 1,
+        reason: { type: 'Failed', data: 'unavailable' },
+      },
+    });
+    expect(store.getState().call.dialing).toBeNull();
+    void startCall(store, ADA, '!r', true, access);
+    expect(sent).toHaveLength(2);
+    engine.emit({ type: 'CallUpdated', data: call({ call: 2, phase: 'Connecting' }) });
+    expect(isCalling(store.getState().call)).toBe(true);
+  });
+
+  it('a previous call ending in another room should leave a pending invitation intact', () => {
+    const { store, engine } = chat();
+    void startCall(store, ADA, '!r', true, access);
+    engine.emit({ type: 'CallUpdated', data: call({ room_id: '!previous', phase: 'Connecting' }) });
+    engine.emit({
+      type: 'CallEnded',
+      data: { account: ADA, room_id: '!previous', call: 1, reason: { type: 'HungUp' } },
+    });
+    engine.emit({ type: 'CallUpdated', data: call({ call: 2, phase: 'Connecting' }) });
+    expect(isCalling(store.getState().call)).toBe(true);
+  });
+
+  it('joining an existing call should not start a new outgoing ring', () => {
+    const { store, engine } = chat([GRACE]);
+    void startCall(store, ADA, '!r', true, access);
+    engine.emit({ type: 'CallUpdated', data: call({ phase: 'Connecting' }) });
+    expect(isCalling(store.getState().call)).toBe(false);
+  });
+
+  it('a failed start should leave no outgoing invite for a later call', async () => {
+    const { store, finish, sent } = chat();
+    const done = startCall(store, ADA, '!r', true, access);
+    finish(sent[0]!.request, 'failed');
+    await done;
+    expect(store.getState().call.dialing).toBeNull();
+  });
 });
 
 describe('starting a call', () => {

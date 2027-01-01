@@ -16,7 +16,7 @@ import type {
 } from '@better-matrix/matrix-native/types';
 
 import { t } from '../i18n';
-import { initialCallView, keptAspects, reconcileView } from './callView';
+import { initialCallView, keptAspects, otherCaller, reconcileView } from './callView';
 import { draftsListed } from './drafts';
 import { keepUnchanged } from './json';
 import { DEFAULT_SAFETY, hiddenEntry, withChange } from './safety';
@@ -60,6 +60,7 @@ export function initialState(settings: Settings = DEFAULT_SETTINGS): State {
       ended: null,
       levels: {},
       rings: [],
+      dialing: null,
       devices: null,
       mediaError: null,
       view: initialCallView(),
@@ -895,9 +896,34 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
       const view = reconcileView(same ? state.call.view : initialCallView(), event.data);
       const aspects = same ? keptAspects(state.call.aspects, event.data) : {};
 
+      // MatrixRTC can be connected to the server while the other person is still ringing.
+      // Bind the start request to the first matching call, never to its replacement.
+      const { account, room_id, via, phase, call } = event.data;
+      let { dialing } = state.call;
+
+      if (
+        dialing?.call === null &&
+        !same &&
+        dialing.account === account &&
+        dialing.roomId === room_id
+      ) {
+        dialing = { ...dialing, call };
+      }
+
+      if (
+        dialing &&
+        dialing.call !== null &&
+        (dialing.call !== call ||
+          via !== 'Rtc' ||
+          otherCaller(event.data) ||
+          phase === 'Reconnecting')
+      ) {
+        dialing = null;
+      }
+
       return {
         ...state,
-        call: { ...state.call, current: event.data, ended: null, view, aspects },
+        call: { ...state.call, current: event.data, dialing, ended: null, view, aspects },
       };
     }
 
@@ -905,12 +931,22 @@ export function apply(state: State, event: EngineEvent, now: number = Date.now()
       const { account, room_id: roomId, call, reason } = event.data;
       const current = state.call.current?.call === call ? null : state.call.current;
       const view = current ? state.call.view : initialCallView();
+      const { dialing } = state.call;
+
+      // Discovery can fail before the first CallUpdated. An older call leaving
+      // the same room must not cancel the invitation that replaces it.
+      const endedBeforeUpdate =
+        dialing?.call === null &&
+        dialing.account === account &&
+        dialing.roomId === roomId &&
+        state.call.current?.call !== call;
 
       return {
         ...state,
         call: {
           ...state.call,
           current,
+          dialing: dialing?.call === call || endedBeforeUpdate ? null : dialing,
           levels: current ? state.call.levels : {},
           view,
           aspects: current ? state.call.aspects : {},

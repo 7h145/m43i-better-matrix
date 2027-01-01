@@ -616,15 +616,15 @@ Date: 2026-11-16
     `showCallChat`) are pure view changes. Speaker focus is the desktop's state machine
     (`hearCall`: loudest unmuted remote for 1.5 s, the 400 ms speaking hold), followed from the
     store's levels by one follower per store (`ui/call/useCallAudio.ts`), so going between the
-    stage and the chat keeps the speaker, and a stage redraws only when the rings or the focus
-    change.
+    stage and the chat keeps the speaker. Only a change of focus redraws the stage.
+    Mobile shows no speaking rings or call glow.
   - _Watching:_ only planned tiles mount, and a `CallVideoView` watches its video while mounted
     (below), so the plan alone decides what is watched: hidden pages, a hidden self-view and
     a strip's other pages convert no frames, and hiding self-view never stops the camera.
     Going between the stage and the chat remounts the views, so a video may be unwatched and
     watched again across the transition.
   - _Stage_ (`app/call.tsx`, `ui/call/CallTiles.tsx`): the native header carries the call's
-    title, the way back and the call layout menu (`Stack.Toolbar.Menu`: Auto, Grid and Focus
+    title, the way back and the call options menu (`Stack.Toolbar.Menu`: Auto, Grid and Focus
     for a video call with the current one checked, then Hide / Show self-view). The title
     (`callTitle`) is a group room's name, and in a direct chat the people in the call in the
     user's name format ("Grace", "Grace and Alan", "Grace, Alan and 2 more"; the person called
@@ -635,8 +635,16 @@ Date: 2026-11-16
     video on a tablet, keep the desktop's plan inside the stage with the controls below:
     tapping a video tile pins it in Focus; swiping or the paging row turns pages; the strip's
     divider drags (or adjusts by screen reader) within 18–40%. The controls are the phone's
-    (microphone, camera, switch camera, loudspeaker) plus Show chat and hang up; cameras big
-    enough carry the desktop's Full video / Fill tile button.
+    microphone, camera, audio output, Show chat and hang up. The full and compact toolbars
+    use Liquid Glass where available on iOS (solid with Reduce Transparency) and Material's
+    floating toolbar on Android. Return to call in the room header and details is an icon
+    with a spoken label.
+  - _Camera controls:_ tapping the self-view reveals Switch camera. Only a one-to-one
+    call's floating preview grows, towards the inside of the stage. Switching, tapping the
+    preview again or tapping the other person closes it. A hidden, tiny or full-screen
+    self-view puts Switch camera in the options menu. A camera filling the stage puts
+    Full video / Fill tile there as well, clear of the status bar and floating header.
+    Smaller cameras with room for it carry their own fit button while controls show.
   - _A phone's video stage_ (`state/phoneCallPlan.ts`, chosen when the stage's shorter side is
     under 600 points) follows the phone apps (FaceTime, WhatsApp, Signal, Meet, Element X)
     rather than the desktop's 16:9 gallery: the video fills the stage edge to edge, down under
@@ -653,7 +661,7 @@ Date: 2026-11-16
     in the grid. Tiled layouts end above the controls and grow when they hide; a stage that pages
     keeps room above the controls for the paging row as well while they show, decided without that room (only
     the controls are measured), so the row showing never undoes the paging that brought it. The
-    controls stay while no tile is left to tap (everyone else gone, self-view hidden); only the
+    controls stay when a page is empty or only the switchable self-view remains. Only the
     one-to-one video goes under them. Cameras fill their tiles (the user toggles Full video);
     screens show whole. A face lies under every video, so a camera whose first frame hasn't
     come shows who it is. The strip has no divider on a phone.
@@ -703,12 +711,32 @@ Date: 2026-11-16
     the camera's rotation coordinator's angle for level video, which differs between cameras
     and follows the phone as it turns; the capture connection is asked for that turn and the
     rest is passed on. Cameras are named
-    `front`, `back`, … and the stage's switch button picks the next.
+    `front`, `back`, … and the switch button alternates between the main front and rear
+    cameras when both are available. Only the front preview is mirrored. The camera that
+    started determines the direction even when the preview keeps its video ID.
+  - _Outgoing calls and sounds:_ a one-to-one invitation shows the person's picture and
+    name, “Calling…” and the local camera preview. A start in an empty direct chat
+    coalesces repeated taps while discovery runs. The first matching call update confirms
+    the transport. Direct calls report `Calling`. For MatrixRTC the app tracks the
+    invitation until someone joins or it expires after 30 seconds. Connecting to the server alone is not an answer.
+    The local calling tone repeats every four seconds. A short upward sweep marks the
+    first connection with another person and a downward sweep ends the call. Other devices
+    signed into the same account do not count as an answer. Reconnecting or changing cameras
+    never replays pickup. The call sounds setting silences all three.
+    `engine/callSounds` generates mono PCM locally. The module plays it through the current
+    call output (AudioTrack on Android, AVAudioPlayer on iOS) and keeps that output until
+    the hangup sound finishes, unless another call takes over. The native player releases
+    the route even if backgrounding the app suspends JavaScript timers. On iOS the
+    module holds one balanced activation on libwebrtc's shared audio session until the
+    last cue ends. When the class is unavailable it uses AVAudioSession directly.
   - _Audio route:_ communication mode while a call runs (`AudioManager` on Android, the
     `voiceChat` session on iOS). A call starts on a connected headset, else the earpiece for
-    voice and the loudspeaker for video. The module lists the routes (earpiece, loudspeaker,
+    voice and the loudspeaker for video. The app picks once per call number. Upgrading
+    voice to video keeps the current output. The module lists the routes (earpiece, loudspeaker,
     each headset; on Android every device the platform offers for calls, a hearing aid too, and
-    before 12 the earpiece, or a wired headset in its place, and the loudspeaker; on iOS headphones without a microphone take the earpiece's
+    before 12 the earpiece or wired headset, loudspeaker and connected Bluetooth hands-free
+    profile via SCO, with the legacy Bluetooth permission limited to API 30. On iOS
+    headphones without a microphone take the earpiece's
     place, as iOS won't play there while they are in, and stay listed under the loudspeaker) and reports changes; the stage's audio
     button switches between two and asks in the platform's chooser once a headset makes more
     (`ui/call/audioRoutes`), as the phone's own call screen does. The store's call sets it (`installCallAudio`, from `boot`),
@@ -922,7 +950,7 @@ Date: 2026-11-16
   searches, sends and calls from the fixtures (media from the app's own assets). Dev builds
   switch to one with the link `bettermatrix://demo/<scene>`, which `+native-intent.ts` keeps from
   the router; release builds never read it. A test boots every scene. The call scenes mirror the
-  desktop's: `call-voice`, `call-video`, `call-gallery`, `call-many`, `call-direct`,
+  desktop's: `call-outgoing`, `call-voice`, `call-video`, `call-gallery`, `call-many`, `call-direct`,
   `call-shares`, `call-focus`, `call-chat`, `call-voice-chat`, `call-bar`, `ringing`; the
   layout menu is native and can't be opened by a scene. `preview-gallery` and `preview-audio`
   open a batch Grace posts into #design (two images, a video the demo has no file for, an
@@ -1086,8 +1114,10 @@ Date: 2026-11-16
 - iOS is configured but can only be built and checked on a Mac. It needs iOS 17 or later
   (`ios.deploymentTarget`, the push extension and the `call-media` pod), so the iOS 17 capture
   APIs are used without fallbacks.
-- Calls on phones, still open: the Kotlin and Swift of `call-media` were written without a
-  Gradle or Xcode build here, so the first device build may need fixes. iOS also needs the
+- Calls on phones, still open: Android's debug build and native audio teardown were
+  checked on an emulator. Verify headset changes on physical phones. On an iPhone check
+  calling tone volume and that the full hangup cue plays for Direct, MatrixRTC and
+  CallKit-answered calls, especially when the system ends the audio session. iOS needs the
   engine's static library to export the `bm_*` symbols to the module's pod (the header is
   `MatrixCallMedia.h`) and `-ObjC` for libwebrtc's categories, and CallKit / Android's
   `ConnectionService` and a foreground service so calls survive the app going to the

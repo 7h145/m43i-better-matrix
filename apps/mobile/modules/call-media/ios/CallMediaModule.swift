@@ -5,7 +5,32 @@ import ExpoModulesCore
 /// session itself; this routes it and runs the camera.
 public class CallMediaModule: Module {
   private let camera = CallCamera()
+  private let audioLock = NSLock()
+  private var cue: AVAudioPlayer?
+  private var ending = false
+  private enum Activation { case webRTC, system }
+  private var activation: Activation?
   private var routeObserver: NSObjectProtocol?
+
+  // The native timer runs even when React Native suspends JavaScript. Only the player
+  // that started it can release the route, so another call can take over immediately.
+  private func stopCue() {
+    cue?.stop()
+    cue = nil
+    if ending {
+      ending = false
+      switch activation {
+      case .webRTC:
+        _ = BMSetWebRTCAudioActive(false)
+      case .system:
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      case nil:
+        break
+      }
+      activation = nil
+      CallAudioRoutes.forget()
+    }
+  }
 
   public func definition() -> ModuleDefinition {
     Name("CallMedia")
@@ -27,6 +52,27 @@ public class CallMediaModule: Module {
       self.routeObserver = nil
     }
 
+    OnDestroy {
+      self.audioLock.withLock {
+        self.ending = true
+        self.stopCue()
+      }
+    }
+
+    Function("playCallCue") { (wave: Data?) in
+      self.audioLock.withLock {
+        self.stopCue()
+        guard let wave, let player = try? AVAudioPlayer(data: wave), player.play() else { return }
+        self.cue = player
+        DispatchQueue.main.asyncAfter(deadline: .now() + player.duration + 0.08) { [weak self, weak player] in
+          guard let self, let player else { return }
+          self.audioLock.withLock {
+            if self.cue === player { self.stopCue() }
+          }
+        }
+      }
+    }
+
     Function("prepare") { () -> Bool in
       true
     }
@@ -44,13 +90,23 @@ public class CallMediaModule: Module {
     }
 
     Function("setAudioActive") { (active: Bool) in
-      let session = AVAudioSession.sharedInstance()
-      if active {
-        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
-        try? session.setActive(true)
-      } else {
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
-        CallAudioRoutes.forget()
+      self.audioLock.withLock {
+        self.ending = !active
+        if active {
+          self.stopCue()
+          guard self.activation == nil else { return }
+          let session = AVAudioSession.sharedInstance()
+          try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+          // Hold a balanced activation through hangup. The engine can drop its own
+          // activation immediately after CallEnded, while our cue is still playing.
+          if BMSetWebRTCAudioActive(true) {
+            self.activation = .webRTC
+          } else if (try? session.setActive(true)) != nil {
+            self.activation = .system
+          }
+        } else if self.cue == nil {
+          self.stopCue()
+        }
       }
     }
 
